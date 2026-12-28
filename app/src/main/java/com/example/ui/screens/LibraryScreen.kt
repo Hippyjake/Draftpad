@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -122,6 +123,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
+    var actionsMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -132,67 +134,153 @@ fun LibraryScreen(
         Spacer(Modifier.height(10.dp))
 
         // Editorial Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "${state.allNotes.size} notes · ${state.tagCounts.size} tags",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            syncStatusButton?.invoke()
-            IconButton(
-                onClick = onOpenQuickSwitcher,
-                modifier = Modifier.testTag("library_quick_switcher_button"),
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val showExpandedActions = maxWidth >= 520.dp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Terminal,
-                    contentDescription = "Quick switcher and commands",
-                )
-            }
-            IconButton(
-                onClick = onOpenSearchTab,
-                modifier = Modifier.testTag("library_search_toggle"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = stringResource(R.string.action_search),
-                )
-            }
-            IconButton(
-                onClick = onOpenDailyNote,
-                modifier = Modifier.testTag("daily_note_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CalendarToday,
-                    contentDescription = stringResource(R.string.action_daily_note),
-                )
-            }
-            IconButton(
-                onClick = onImportFile,
-                modifier = Modifier.testTag("import_file_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.FileOpen,
-                    contentDescription = stringResource(R.string.action_import_file),
-                )
-            }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("open_settings_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = stringResource(R.string.action_settings),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${state.allNotes.size} notes · ${state.tagCounts.size} tags",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                syncStatusButton?.invoke()
+                if (showExpandedActions) {
+                    IconButton(
+                        onClick = onOpenQuickSwitcher,
+                        modifier = Modifier.testTag("library_quick_switcher_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = "Quick switcher and commands",
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSearchTab,
+                        modifier = Modifier.testTag("library_search_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = stringResource(R.string.action_search),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenDailyNote,
+                        modifier = Modifier.testTag("daily_note_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarToday,
+                            contentDescription = stringResource(R.string.action_daily_note),
+                        )
+                    }
+                    IconButton(
+                        onClick = onImportFile,
+                        modifier = Modifier.testTag("import_file_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileOpen,
+                            contentDescription = stringResource(R.string.action_import_file),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("open_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.action_settings),
+                    )
+                }
+                if (!showExpandedActions) {
+                    Box {
+                        IconButton(
+                            onClick = { actionsMenuExpanded = true },
+                            modifier = Modifier.testTag("library_more_actions_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.action_more),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = actionsMenuExpanded,
+                            onDismissRequest = { actionsMenuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Quick switcher") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Terminal,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    actionsMenuExpanded = false
+                                    onOpenQuickSwitcher()
+                                },
+                                modifier = Modifier.testTag("library_quick_switcher_button"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_daily_note)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CalendarToday,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    actionsMenuExpanded = false
+                                    onOpenDailyNote()
+                                },
+                                modifier = Modifier.testTag("daily_note_button"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_import_file)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FileOpen,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    actionsMenuExpanded = false
+                                    onImportFile()
+                                },
+                                modifier = Modifier.testTag("import_file_button"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_search)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Search,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    actionsMenuExpanded = false
+                                    onOpenSearchTab()
+                                },
+                                modifier = Modifier.testTag("library_search_toggle"),
+                            )
+                        }
+                    }
+                }
             }
         }
 
