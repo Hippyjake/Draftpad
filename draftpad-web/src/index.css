@@ -1,0 +1,101 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Light — Paper & Forest-Teal Ink */
+  --bg: #f7f5f0;
+  --surface: #ffffff;
+  --surface-low: #f2efe9;
+  --surface-mid: #ebe7de;
+  --surface-high: #e4dfd5;
+
+  --primary: #1e5255;
+  --on-primary: #ffffff;
+  --primary-container: #cde7e6;
+  --on-primary-container: #0a2e30;
+
+  --secondary: #4f5e64;
+  --tertiary: #b55d3b;
+  --tertiary-container: #f7ddd1;
+  --on-tertiary-container: #3e180a;
+
+  --text: #1c1f22;
+  --subtle: #51585f;
+  --outline: #797d78;
+  --outline-soft: #d2cec3;
+
+  --error: #ba1a1a;
+  --error-container: #ffdad6;
+
+  --code-bg: #f0ede6;
+  --code-header: #e6e1d7;
+  --code-border: #d5cfc3;
+  --wiki-resolved: #1b5558;
+  --wiki-resolved-bg: rgba(30, 82, 85, 0.12);
+  --wiki-unresolved: #b24c2b;
+  --wiki-unresolved-bg: rgba(181, 93, 59, 0.1);
+}
+
+.dark {
+  /* Dark — Slate Studio */
+  --bg: #121417;
+  --surface: #171a1f;
+  --surface-low: #191c22;
+  --surface-mid: #1e2229;
+  --surface-high: #252a33;
+
+  --primary: #80cbc8;
+  --on-primary: #003737;
+  --primary-container: #144b4e;
+  --on-primary-container: #bdebe9;
+
+  --secondary: #b2c0c6;
+  --tertiary: #e8a183;
+  --tertiary-container: #60301c;
+  --on-tertiary-container: #ffdcce;
+
+  --text: #e6e8eb;
+  --subtle: #abb2ba;
+  --outline: #858c94;
+  --outline-soft: #383e48;
+
+  --error: #ffb4ab;
+  --error-container: #93000a;
+
+  --code-bg: #191d24;
+  --code-header: #212630;
+  --code-border: #313845;
+  --wiki-resolved: #86d4d0;
+  --wiki-resolved-bg: rgba(128, 203, 200, 0.16);
+  --wiki-unresolved: #f0a487;
+  --wiki-unresolved-bg: rgba(232, 161, 131, 0.15);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle editorial scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--outline-soft);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--outline);
+}
