@@ -4,10 +4,10 @@ An installable Progressive Web App companion for **Draftpad Android** that runs 
 
 ## Quick Start
 
-1. Register a Web app inside your existing Firebase project (`gen-lang-client-0449444101`):
+1. Register a Web app inside your Firebase project:
    - Open Firebase Console → **Project Settings** → **General** → **Your apps** → **Web (`</>`)**.
    - Under **Authentication → Settings → Authorized domains**, make sure your local/hosting domain (`localhost`, plus your deployed domain) is listed.
-2. Copy `.env.example` to `.env.local` and paste your Firebase Web app values (keeping `VITE_FIREBASE_DATABASE_ID` set to `ai-studio-android-draftpad-8563ab37-0ed9-474b-89ed-7839d6dd06e8`).
+2. Copy `.env.example` to `.env.local` and paste your Firebase Web app values (set `VITE_FIREBASE_DATABASE_ID` to the same Firestore database ID used by your Android app, or leave blank for `(default)`).
 3. Install dependencies and start the dev server:
 
 ```bash
@@ -20,7 +20,7 @@ npm run dev
 
 ```bash
 npm run build
-firebase deploy --only hosting --project gen-lang-client-0449444101
+firebase deploy --only hosting --project <your-project-id>
 ```
 
 Once deployed on HTTPS, click the **Install Draftpad** button in Chrome/Edge (or *Add to Dock* / *Install* in your browser) to use Draftpad in its own standalone window with offline support.

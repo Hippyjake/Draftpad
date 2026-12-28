@@ -10,22 +10,23 @@ import {
 } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 
-export const DEFAULT_PROJECT_ID = 'gen-lang-client-0449444101';
-export const DEFAULT_DATABASE_ID = 'ai-studio-android-draftpad-8563ab37-0ed9-474b-89ed-7839d6dd06e8';
+const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || '';
+const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || '(default)';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || '',
   authDomain:
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || `${DEFAULT_PROJECT_ID}.firebaseapp.com`,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || DEFAULT_PROJECT_ID,
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() ||
+    (projectId ? `${projectId}.firebaseapp.com` : ''),
+  projectId,
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || undefined,
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || undefined,
   appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || '',
 };
 
-const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || DEFAULT_DATABASE_ID;
-
-export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.appId);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId
+);
 
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
@@ -36,7 +37,10 @@ function ensureInitialized(): { app: FirebaseApp; auth: Auth; db: Firestore } | 
   if (!appInstance) {
     appInstance = initializeApp(firebaseConfig);
     authInstance = getAuth(appInstance);
-    dbInstance = getFirestore(appInstance, databaseId);
+    dbInstance =
+      databaseId === '(default)'
+        ? getFirestore(appInstance)
+        : getFirestore(appInstance, databaseId);
   }
   return { app: appInstance, auth: authInstance!, db: dbInstance! };
 }
@@ -75,4 +79,4 @@ export async function signOutGoogle(): Promise<void> {
   await signOut(init.auth);
 }
 
-export { databaseId, DEFAULT_PROJECT_ID as projectId };
+export { databaseId, projectId };

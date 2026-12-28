@@ -75,7 +75,9 @@ export function SettingsView({
             <div>
               <h2 className="font-display text-xl font-semibold text-ink-text">Cloud Backup</h2>
               <p className="mt-0.5 text-xs text-ink-subtle">
-                Syncs privately with Draftpad Android via Firebase ({projectId} · {databaseId.slice(0, 26)}…)
+                {isFirebaseConfigured
+                  ? `Syncs privately with Draftpad Android via Firebase (${projectId} · ${databaseId})`
+                  : 'Syncs privately with Draftpad Android via your Firebase project'}
               </p>
             </div>
           </div>
