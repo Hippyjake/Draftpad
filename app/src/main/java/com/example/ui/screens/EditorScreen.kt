@@ -33,16 +33,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -90,18 +93,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -371,13 +378,18 @@ fun EditorScreen(
         onClearScrollRequest()
     }
 
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isImeVisible = imeBottomPx > 0
+    val latestIsImeVisible by rememberUpdatedState(isImeVisible)
+    val latestOnScrollFractionChange by rememberUpdatedState(onScrollFractionChange)
+    val latestSavedScrollFraction by rememberUpdatedState(state.savedScrollFraction)
+    val latestHasParsedBlocks by rememberUpdatedState(state.parsed.blocks.isNotEmpty())
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            .background(colorScheme.background),
     ) {
         val isWide = maxWidth >= 720.dp
         val effectiveMode = when {
@@ -385,6 +397,10 @@ fun EditorScreen(
             state.viewMode == EditorViewMode.SPLIT -> EditorViewMode.PREVIEW
             else -> state.viewMode
         }
+        val latestEffectiveMode by rememberUpdatedState(effectiveMode)
+        var editorHasFocus by remember(effectiveMode, state.note?.id) { mutableStateOf(false) }
+        val latestEditorHasFocus by rememberUpdatedState(editorHasFocus)
+        var hasRestoredForKey by remember(effectiveMode, state.note?.id) { mutableStateOf(false) }
 
         LaunchedEffect(isWide) {
             if (isWide && state.viewMode == EditorViewMode.EDIT && state.note != null) {
@@ -392,37 +408,63 @@ fun EditorScreen(
             }
         }
 
-        // Restore saved scroll fraction whenever switching modes (Edit <-> Preview <-> Split), notes, or rotating
-        LaunchedEffect(effectiveMode, state.note?.id, state.parsed.blocks.size > 0, editorScrollState.maxValue > 0) {
-            if (state.scrollToLineRequest != null) return@LaunchedEffect
-            if (editorScrollState.isScrollInProgress || previewListState.isScrollInProgress) return@LaunchedEffect
-            val target = state.savedScrollFraction
-            isSyncingScroll = true
-            try {
-                if (effectiveMode == EditorViewMode.EDIT || effectiveMode == EditorViewMode.SPLIT) {
-                    if (editorScrollState.maxValue > 0) {
-                        editorScrollState.scrollTo((target * editorScrollState.maxValue).roundToInt())
+        // Restore saved scroll fraction ONCE per (mode, note) entry — never fight IME resize or user typing.
+        LaunchedEffect(effectiveMode, state.note?.id) {
+            if (hasRestoredForKey) return@LaunchedEffect
+            if (state.scrollToLineRequest != null) {
+                hasRestoredForKey = true
+                return@LaunchedEffect
+            }
+            val target = latestSavedScrollFraction
+            if (target <= 0.001f) {
+                hasRestoredForKey = true
+                return@LaunchedEffect
+            }
+            // Wait until layout measures scrollable content, unless the user already interacted or opened the keyboard.
+            if (effectiveMode == EditorViewMode.EDIT || effectiveMode == EditorViewMode.SPLIT) {
+                val max = snapshotFlow { editorScrollState.maxValue }
+                    .first { it > 0 || latestIsImeVisible || latestEditorHasFocus || editorScrollState.isScrollInProgress }
+                if (max > 0 && !latestIsImeVisible && !latestEditorHasFocus && !editorScrollState.isScrollInProgress) {
+                    isSyncingScroll = true
+                    try {
+                        editorScrollState.scrollTo((target * max).roundToInt())
+                    } finally {
+                        isSyncingScroll = false
                     }
                 }
-                if (effectiveMode == EditorViewMode.PREVIEW || effectiveMode == EditorViewMode.SPLIT) {
-                    scrollPreviewToFraction(target)
-                }
-            } finally {
-                isSyncingScroll = false
             }
+            if ((effectiveMode == EditorViewMode.PREVIEW || effectiveMode == EditorViewMode.SPLIT) &&
+                !latestIsImeVisible &&
+                !previewListState.isScrollInProgress
+            ) {
+                if (!latestHasParsedBlocks) {
+                    snapshotFlow { latestHasParsedBlocks }
+                        .first { it || latestIsImeVisible || previewListState.isScrollInProgress }
+                }
+                if (latestHasParsedBlocks && !latestIsImeVisible && !previewListState.isScrollInProgress) {
+                    isSyncingScroll = true
+                    try {
+                        scrollPreviewToFraction(target)
+                    } finally {
+                        isSyncingScroll = false
+                    }
+                }
+            }
+            hasRestoredForKey = true
         }
 
         // Live sync: dragging Editor drives saved fraction and Preview (when visible in Split)
-        LaunchedEffect(editorScrollState, effectiveMode, state.note?.id, totalLines, state.parsed.blocks.size) {
+        LaunchedEffect(editorScrollState, state.note?.id) {
             snapshotFlow { editorScrollState.value to editorScrollState.isScrollInProgress }
                 .distinctUntilChanged()
                 .collectLatest { (value, dragging) ->
                     if (isSyncingScroll || !dragging) return@collectLatest
+                    hasRestoredForKey = true
                     val max = editorScrollState.maxValue
                     if (max <= 0) return@collectLatest
                     val fraction = (value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
-                    onScrollFractionChange(fraction)
-                    if (effectiveMode == EditorViewMode.SPLIT) {
+                    latestOnScrollFractionChange(fraction)
+                    if (latestEffectiveMode == EditorViewMode.SPLIT) {
                         isSyncingScroll = true
                         try {
                             scrollPreviewToFraction(fraction)
@@ -434,7 +476,7 @@ fun EditorScreen(
         }
 
         // Live sync: dragging Preview drives saved fraction and Editor (when visible in Split)
-        LaunchedEffect(previewListState, effectiveMode, state.note?.id, totalLines, state.parsed.blocks.size) {
+        LaunchedEffect(previewListState, state.note?.id) {
             snapshotFlow {
                 Triple(
                     previewListState.firstVisibleItemIndex,
@@ -445,9 +487,10 @@ fun EditorScreen(
                 .distinctUntilChanged()
                 .collectLatest { (_, _, dragging) ->
                     if (isSyncingScroll || !dragging) return@collectLatest
+                    hasRestoredForKey = true
                     val fraction = computePreviewFraction()
-                    onScrollFractionChange(fraction)
-                    if (effectiveMode == EditorViewMode.SPLIT && editorScrollState.maxValue > 0) {
+                    latestOnScrollFractionChange(fraction)
+                    if (latestEffectiveMode == EditorViewMode.SPLIT && editorScrollState.maxValue > 0) {
                         isSyncingScroll = true
                         try {
                             editorScrollState.scrollTo((fraction * editorScrollState.maxValue).roundToInt())
@@ -458,7 +501,12 @@ fun EditorScreen(
                 }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Collapsible Top Editor App Bar + Breadcrumb + Mode Bar
                 AnimatedVisibility(
@@ -865,6 +913,7 @@ fun EditorScreen(
                                     preferences = preferences,
                                     verticalScroll = editorScrollState,
                                     onContentChange = onContentChange,
+                                    onFocusChanged = { editorHasFocus = it },
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
                                 VerticalDivider(color = colorScheme.outlineVariant)
@@ -900,6 +949,7 @@ fun EditorScreen(
                                             preferences = preferences,
                                             verticalScroll = editorScrollState,
                                             onContentChange = onContentChange,
+                                            onFocusChanged = { editorHasFocus = it },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -1106,6 +1156,7 @@ private fun SyntaxEditorPane(
     preferences: AppPreferences,
     verticalScroll: ScrollState,
     onContentChange: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
+    onFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val syntax = LocalSyntaxColors.current
@@ -1143,7 +1194,7 @@ private fun SyntaxEditorPane(
         modifier = modifier
             .background(colorScheme.background)
             .verticalScroll(verticalScroll)
-            .padding(vertical = 14.dp, horizontal = 12.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 72.dp),
     ) {
         if (preferences.showLineNumbers) {
             val gutter = remember(lineCount) { (1..lineCount).joinToString("\n") }
@@ -1166,6 +1217,7 @@ private fun SyntaxEditorPane(
             .weight(1f)
             .then(if (!preferences.wordWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier)
             .padding(horizontal = 4.dp)
+            .onFocusChanged { onFocusChanged(it.isFocused) }
             .testTag("markdown_editor_input")
 
         BasicTextField(

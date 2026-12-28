@@ -423,7 +423,7 @@ class EditorViewModel(
         val (replacement, cursorOffset) = when (kind) {
             SlashCommandKind.HEADING -> "## " to 3
             SlashCommandKind.CHECKLIST -> "- [ ] " to 6
-            SlashCommandKind.CODE -> "```kotlin\n// code\n```\n" to 10
+            SlashCommandKind.CODE -> "```\n\n```\n" to 4
             SlashCommandKind.TABLE -> "| Column A | Column B |\n| :--- | :--- |\n| Value 1 | Value 2 |\n" to 2
             SlashCommandKind.QUOTE -> "> " to 2
             SlashCommandKind.CALLOUT -> "> [!NOTE]\n> " to 12
@@ -559,75 +559,13 @@ class EditorViewModel(
     fun applyFormatting(action: FormatAction, indentSpaces: Int = 2) {
         val current = _uiState.value.fieldValue
         pushUndo(current)
-        val text = current.text
-        val selStart = current.selection.min.coerceIn(0, text.length)
-        val selEnd = current.selection.max.coerceIn(selStart, text.length)
-        val selected = text.substring(selStart, selEnd)
-
-        val (newText, newSelection) = when (action) {
-            FormatAction.BOLD -> wrapSelection(text, selStart, selEnd, "**", "**", "bold")
-            FormatAction.ITALIC -> wrapSelection(text, selStart, selEnd, "*", "*", "italic")
-            FormatAction.STRIKE -> wrapSelection(text, selStart, selEnd, "~~", "~~", "text")
-            FormatAction.INLINE_CODE -> wrapSelection(text, selStart, selEnd, "`", "`", "code")
-            FormatAction.WIKI_LINK -> wrapSelection(text, selStart, selEnd, "[[", "]]", "")
-            FormatAction.TAG -> insertAtCursor(text, selStart, selEnd, "#")
-            FormatAction.HEADING -> prefixCurrentLine(text, selStart, selEnd, "## ")
-            FormatAction.QUOTE -> prefixCurrentLine(text, selStart, selEnd, "> ")
-            FormatAction.BULLET -> prefixCurrentLine(text, selStart, selEnd, "- ")
-            FormatAction.NUMBERED -> prefixCurrentLine(text, selStart, selEnd, "1. ")
-            FormatAction.CHECKLIST -> prefixCurrentLine(text, selStart, selEnd, "- [ ] ")
-            FormatAction.CODE_BLOCK -> {
-                val inner = selected.ifEmpty { "// code" }
-                val block = "\n```kotlin\n$inner\n```\n"
-                val out = text.replaceRange(selStart, selEnd, block)
-                val cursorStart = selStart + "\n```kotlin\n".length
-                out to TextRange(cursorStart, cursorStart + inner.length)
-            }
-            FormatAction.LINK -> {
-                val label = selected.ifEmpty { "link text" }
-                val snip = "[$label](https://)"
-                val out = text.replaceRange(selStart, selEnd, snip)
-                val urlStart = selStart + label.length + 3
-                out to TextRange(urlStart, urlStart + "https://".length)
-            }
-            FormatAction.TABLE -> {
-                val tbl = "\n| Column A | Column B |\n| :--- | :--- |\n| Value 1 | Value 2 |\n"
-                insertAtCursor(text, selStart, selEnd, tbl)
-            }
-            FormatAction.DIVIDER -> insertAtCursor(text, selStart, selEnd, "\n---\n")
-            FormatAction.INDENT -> {
-                val pad = " ".repeat(indentSpaces)
-                prefixCurrentLine(text, selStart, selEnd, pad)
-            }
-        }
+        val (newText, newSelection) = applyMarkdownFormat(
+            text = current.text,
+            selection = current.selection,
+            action = action,
+            indentSpaces = indentSpaces,
+        )
         onContentChanged(TextFieldValue(newText, newSelection), recordUndo = false)
-    }
-
-    private fun wrapSelection(
-        text: String,
-        start: Int,
-        end: Int,
-        prefix: String,
-        suffix: String,
-        placeholder: String,
-    ): Pair<String, TextRange> {
-        val inner = if (start == end) placeholder else text.substring(start, end)
-        val out = text.replaceRange(start, end, "$prefix$inner$suffix")
-        val cursorStart = start + prefix.length
-        return out to TextRange(cursorStart, cursorStart + inner.length)
-    }
-
-    private fun insertAtCursor(text: String, start: Int, end: Int, insert: String): Pair<String, TextRange> {
-        val out = text.replaceRange(start, end, insert)
-        val c = start + insert.length
-        return out to TextRange(c)
-    }
-
-    private fun prefixCurrentLine(text: String, start: Int, end: Int, prefix: String): Pair<String, TextRange> {
-        val lineStart = text.lastIndexOf('\n', (start - 1).coerceAtLeast(0))
-            .let { if (it == -1 || start == 0) 0 else it + 1 }
-        val out = text.substring(0, lineStart) + prefix + text.substring(lineStart)
-        return out to TextRange(start + prefix.length, end + prefix.length)
     }
 
     fun undo() {
@@ -915,20 +853,199 @@ class EditorViewModel(
 }
 
 enum class FormatAction(val label: String) {
-    HEADING("H"),
+    HEADING("#"),
     BOLD("B"),
     ITALIC("I"),
     STRIKE("S"),
     WIKI_LINK("[[]]"),
     TAG("#"),
-    INLINE_CODE("<>"),
-    CODE_BLOCK("{}"),
-    QUOTE("\""),
-    BULLET("•"),
+    INLINE_CODE("`"),
+    CODE_BLOCK("```"),
+    QUOTE(">"),
+    BULLET("-"),
     NUMBERED("1."),
-    CHECKLIST("☑"),
+    CHECKLIST("- [ ]"),
     LINK("URL"),
     TABLE("Tbl"),
-    DIVIDER("—"),
+    DIVIDER("---"),
     INDENT("Tab"),
+}
+
+private val NUMBERED_PREFIX_REGEX = Regex("""^\d+\.\s""")
+private val CHECKLIST_PREFIX_REGEX = Regex("""^-\s\[[ xX]]\s""")
+
+internal fun applyMarkdownFormat(
+    text: String,
+    selection: TextRange,
+    action: FormatAction,
+    indentSpaces: Int = 2,
+): Pair<String, TextRange> {
+    val selStart = selection.min.coerceIn(0, text.length)
+    val selEnd = selection.max.coerceIn(selStart, text.length)
+    val selected = text.substring(selStart, selEnd)
+
+    return when (action) {
+        FormatAction.BOLD -> wrapOrUnwrapSelection(text, selStart, selEnd, "**", "bold")
+        FormatAction.ITALIC -> wrapOrUnwrapSelection(text, selStart, selEnd, "*", "italic")
+        FormatAction.STRIKE -> wrapOrUnwrapSelection(text, selStart, selEnd, "~~", "text")
+        FormatAction.INLINE_CODE -> wrapOrUnwrapSelection(text, selStart, selEnd, "`", "code")
+        FormatAction.WIKI_LINK -> wrapSelection(text, selStart, selEnd, "[[", "]]", "")
+        FormatAction.TAG -> insertAtCursor(text, selStart, selEnd, "#")
+        FormatAction.HEADING -> cycleHeading(text, selStart, selEnd)
+        FormatAction.QUOTE -> toggleLinePrefix(text, selStart, selEnd, "> ")
+        FormatAction.BULLET -> toggleLinePrefix(text, selStart, selEnd, "- ")
+        FormatAction.NUMBERED -> toggleRegexLinePrefix(text, selStart, selEnd, NUMBERED_PREFIX_REGEX, "1. ")
+        FormatAction.CHECKLIST -> toggleRegexLinePrefix(text, selStart, selEnd, CHECKLIST_PREFIX_REGEX, "- [ ] ")
+        FormatAction.CODE_BLOCK -> {
+            val inner = selected.ifEmpty { "code" }
+            val leading = if (selStart > 0 && text[selStart - 1] != '\n') "\n" else ""
+            val opening = "${leading}```\n"
+            val block = "$opening$inner\n```\n"
+            val out = text.replaceRange(selStart, selEnd, block)
+            val cursorStart = selStart + opening.length
+            out to TextRange(cursorStart, cursorStart + inner.length)
+        }
+        FormatAction.LINK -> {
+            val label = selected.ifEmpty { "link text" }
+            val snip = "[$label](https://)"
+            val out = text.replaceRange(selStart, selEnd, snip)
+            val urlStart = selStart + label.length + 3
+            out to TextRange(urlStart, urlStart + "https://".length)
+        }
+        FormatAction.TABLE -> {
+            val leading = if (selStart > 0 && text[selStart - 1] != '\n') "\n" else ""
+            val tbl = "$leading| Column A | Column B |\n| :--- | :--- |\n| Value 1 | Value 2 |\n"
+            insertAtCursor(text, selStart, selEnd, tbl)
+        }
+        FormatAction.DIVIDER -> {
+            val insert = when {
+                selStart == 0 -> "---\n"
+                text[selStart - 1] == '\n' && (selStart == 1 || text[selStart - 2] == '\n') -> "---\n"
+                text[selStart - 1] == '\n' -> "\n---\n"
+                else -> "\n\n---\n"
+            }
+            insertAtCursor(text, selStart, selEnd, insert)
+        }
+        FormatAction.INDENT -> {
+            val pad = " ".repeat(indentSpaces)
+            replaceLinePrefix(text, selStart, selEnd, 0, pad)
+        }
+    }
+}
+
+private fun wrapSelection(
+    text: String,
+    start: Int,
+    end: Int,
+    prefix: String,
+    suffix: String,
+    placeholder: String,
+): Pair<String, TextRange> {
+    val inner = if (start == end) placeholder else text.substring(start, end)
+    val out = text.replaceRange(start, end, "$prefix$inner$suffix")
+    val cursorStart = start + prefix.length
+    return out to TextRange(cursorStart, cursorStart + inner.length)
+}
+
+private fun wrapOrUnwrapSelection(
+    text: String,
+    start: Int,
+    end: Int,
+    marker: String,
+    placeholder: String,
+): Pair<String, TextRange> {
+    val mLen = marker.length
+    val surrounded = start >= mLen &&
+        end + mLen <= text.length &&
+        text.substring(start - mLen, start) == marker &&
+        text.substring(end, end + mLen) == marker
+    val isBoldBoundaryForItalic = marker == "*" &&
+        surrounded &&
+        start >= 2 &&
+        end + 2 <= text.length &&
+        text.substring(start - 2, start) == "**" &&
+        text.substring(end, end + 2) == "**"
+    val isItalicInsideBold = marker == "*" &&
+        surrounded &&
+        start >= 3 &&
+        end + 3 <= text.length &&
+        text.substring(start - 3, start) == "***" &&
+        text.substring(end, end + 3) == "***"
+    if (surrounded && (!isBoldBoundaryForItalic || isItalicInsideBold)) {
+        val inner = text.substring(start, end)
+        val out = text.removeRange(end, end + mLen).removeRange(start - mLen, start)
+        return out to TextRange(start - mLen, start - mLen + inner.length)
+    }
+    if (end - start >= mLen * 2) {
+        val selected = text.substring(start, end)
+        if (selected.startsWith(marker) && selected.endsWith(marker)) {
+            val inner = selected.substring(mLen, selected.length - mLen)
+            val out = text.replaceRange(start, end, inner)
+            return out to TextRange(start, start + inner.length)
+        }
+    }
+    return wrapSelection(text, start, end, marker, marker, placeholder)
+}
+
+private fun insertAtCursor(text: String, start: Int, end: Int, insert: String): Pair<String, TextRange> {
+    val out = text.replaceRange(start, end, insert)
+    val c = start + insert.length
+    return out to TextRange(c)
+}
+
+private fun findLineStart(text: String, offset: Int): Int =
+    text.lastIndexOf('\n', (offset - 1).coerceAtLeast(0))
+        .let { if (it == -1 || offset == 0) 0 else it + 1 }
+
+private fun replaceLinePrefix(
+    text: String,
+    start: Int,
+    end: Int,
+    oldPrefixLen: Int,
+    newPrefix: String,
+): Pair<String, TextRange> {
+    val lineStart = findLineStart(text, start)
+    val out = text.substring(0, lineStart) + newPrefix + text.substring(lineStart + oldPrefixLen)
+    val delta = newPrefix.length - oldPrefixLen
+    val newStart = (start + delta).coerceIn(lineStart, out.length)
+    val newEnd = (end + delta).coerceIn(newStart, out.length)
+    return out to TextRange(newStart, newEnd)
+}
+
+private fun toggleLinePrefix(text: String, start: Int, end: Int, prefix: String): Pair<String, TextRange> {
+    val lineStart = findLineStart(text, start)
+    val lineRest = text.substring(lineStart)
+    return if (lineRest.startsWith(prefix)) {
+        replaceLinePrefix(text, start, end, prefix.length, "")
+    } else {
+        replaceLinePrefix(text, start, end, 0, prefix)
+    }
+}
+
+private fun toggleRegexLinePrefix(
+    text: String,
+    start: Int,
+    end: Int,
+    regex: Regex,
+    defaultPrefix: String,
+): Pair<String, TextRange> {
+    val lineStart = findLineStart(text, start)
+    val lineRest = text.substring(lineStart)
+    val match = regex.find(lineRest)
+    return if (match != null) {
+        replaceLinePrefix(text, start, end, match.value.length, "")
+    } else {
+        replaceLinePrefix(text, start, end, 0, defaultPrefix)
+    }
+}
+
+private fun cycleHeading(text: String, start: Int, end: Int): Pair<String, TextRange> {
+    val lineStart = findLineStart(text, start)
+    val lineRest = text.substring(lineStart)
+    return when {
+        lineRest.startsWith("### ") -> replaceLinePrefix(text, start, end, 4, "")
+        lineRest.startsWith("## ") -> replaceLinePrefix(text, start, end, 3, "### ")
+        lineRest.startsWith("# ") -> replaceLinePrefix(text, start, end, 2, "## ")
+        else -> replaceLinePrefix(text, start, end, 0, "# ")
+    }
 }

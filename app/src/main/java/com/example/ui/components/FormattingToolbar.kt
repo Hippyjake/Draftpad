@@ -51,8 +51,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.FormatAction
 import com.example.viewmodel.SlashCommandKind
@@ -213,26 +220,27 @@ fun FormattingToolbarWithAutocomplete(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                ToolbarIconKey(Icons.Outlined.Title, "Heading", "fmt_heading") { onAction(FormatAction.HEADING) }
-                ToolbarIconKey(Icons.Outlined.FormatBold, "Bold", "fmt_bold") { onAction(FormatAction.BOLD) }
-                ToolbarIconKey(Icons.Outlined.FormatItalic, "Italic", "fmt_italic") { onAction(FormatAction.ITALIC) }
-                ToolbarIconKey(Icons.Outlined.FormatStrikethrough, "Strikethrough", "fmt_strike") { onAction(FormatAction.STRIKE) }
-                ToolbarTextKey("[[]]", "Insert wiki link", "fmt_wiki_link") { onAction(FormatAction.WIKI_LINK) }
-                ToolbarIconKey(Icons.Outlined.Tag, "Insert tag", "fmt_tag") { onAction(FormatAction.TAG) }
-                ToolbarIconKey(Icons.Outlined.CheckBox, "Checklist", "fmt_checklist") { onAction(FormatAction.CHECKLIST) }
-                ToolbarIconKey(Icons.AutoMirrored.Outlined.FormatListBulleted, "Bullet list", "fmt_bullet") { onAction(FormatAction.BULLET) }
-                ToolbarIconKey(Icons.Outlined.FormatListNumbered, "Numbered list", "fmt_numbered") { onAction(FormatAction.NUMBERED) }
-                ToolbarIconKey(Icons.Outlined.FormatQuote, "Blockquote", "fmt_quote") { onAction(FormatAction.QUOTE) }
-                ToolbarIconKey(Icons.Outlined.Code, "Inline code", "fmt_code") { onAction(FormatAction.INLINE_CODE) }
-                ToolbarIconKey(Icons.Outlined.DataObject, "Code block", "fmt_code_block") { onAction(FormatAction.CODE_BLOCK) }
-                ToolbarIconKey(Icons.Outlined.Link, "Web link", "fmt_link") { onAction(FormatAction.LINK) }
+                ToolbarIconKey(Icons.Outlined.Title, "#", "Heading (cycles #, ##, ###)", "fmt_heading") { onAction(FormatAction.HEADING) }
+                ToolbarIconKey(Icons.Outlined.FormatBold, "**b**", "Bold (**text**)", "fmt_bold") { onAction(FormatAction.BOLD) }
+                ToolbarIconKey(Icons.Outlined.FormatItalic, "*i*", "Italic (*text*)", "fmt_italic") { onAction(FormatAction.ITALIC) }
+                ToolbarIconKey(Icons.Outlined.FormatStrikethrough, "~~s~~", "Strikethrough (~~text~~)", "fmt_strike") { onAction(FormatAction.STRIKE) }
+                ToolbarTextKey("[[]]", "link", "Wiki link ([[note]])", "fmt_wiki_link", emphasized = true) { onAction(FormatAction.WIKI_LINK) }
+                ToolbarIconKey(Icons.Outlined.Tag, "#tag", "Tag (#)", "fmt_tag") { onAction(FormatAction.TAG) }
+                ToolbarIconKey(Icons.Outlined.CheckBox, "- [ ]", "Checklist (- [ ])", "fmt_checklist") { onAction(FormatAction.CHECKLIST) }
+                ToolbarIconKey(Icons.AutoMirrored.Outlined.FormatListBulleted, "-", "Bullet list (- )", "fmt_bullet") { onAction(FormatAction.BULLET) }
+                ToolbarIconKey(Icons.Outlined.FormatListNumbered, "1.", "Numbered list (1. )", "fmt_numbered") { onAction(FormatAction.NUMBERED) }
+                ToolbarQuoteKey("Blockquote (> )", "fmt_quote") { onAction(FormatAction.QUOTE) }
+                ToolbarIconKey(Icons.Outlined.Code, "`c`", "Inline code (`code`)", "fmt_code") { onAction(FormatAction.INLINE_CODE) }
+                ToolbarIconKey(Icons.Outlined.DataObject, "```", "Code block (```)", "fmt_code_block") { onAction(FormatAction.CODE_BLOCK) }
+                ToolbarIconKey(Icons.Outlined.Link, "[]()", "Web link ([text](url))", "fmt_link") { onAction(FormatAction.LINK) }
                 if (onAddPhoto != null) {
-                    ToolbarIconKey(Icons.Outlined.AddPhotoAlternate, "Attach photo", "fmt_photo", onAddPhoto)
+                    ToolbarIconKey(Icons.Outlined.AddPhotoAlternate, "photo", "Attach photo", "fmt_photo", onAddPhoto)
                 }
-                ToolbarIconKey(Icons.Outlined.TableChart, "Table", "fmt_table") { onAction(FormatAction.TABLE) }
-                ToolbarIconKey(Icons.Outlined.HorizontalRule, "Divider", "fmt_divider") { onAction(FormatAction.DIVIDER) }
-                ToolbarIconKey(Icons.AutoMirrored.Outlined.FormatIndentIncrease, "Indent", "fmt_indent") { onAction(FormatAction.INDENT) }
+                ToolbarIconKey(Icons.Outlined.TableChart, "table", "Table", "fmt_table") { onAction(FormatAction.TABLE) }
+                ToolbarIconKey(Icons.Outlined.HorizontalRule, "---", "Divider (---)", "fmt_divider") { onAction(FormatAction.DIVIDER) }
+                ToolbarIconKey(Icons.AutoMirrored.Outlined.FormatIndentIncrease, "indent", "Indent line", "fmt_indent") { onAction(FormatAction.INDENT) }
             }
         }
     }
@@ -253,6 +261,7 @@ private fun slashIcon(kind: SlashCommandKind): ImageVector = when (kind) {
 @Composable
 private fun ToolbarIconKey(
     icon: ImageVector,
+    syntaxHint: String,
     contentDesc: String,
     tag: String,
     onClick: () -> Unit,
@@ -264,41 +273,145 @@ private fun ToolbarIconKey(
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp)
+            .semantics { contentDescription = contentDesc }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(tag),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDesc,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = syntaxHint,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Visible,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolbarQuoteKey(
+    contentDesc: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = contentDesc }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(tag),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.height(18.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(colorScheme.primary),
+                )
+                Text(
+                    text = ">",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = "quote",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                ),
+                color = colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
 @Composable
 private fun ToolbarTextKey(
     label: String,
+    syntaxHint: String,
     contentDesc: String,
     tag: String,
+    emphasized: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+        color = if (emphasized) colorScheme.primaryContainer.copy(alpha = 0.7f) else androidx.compose.ui.graphics.Color.Transparent,
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .padding(horizontal = 2.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .semantics { contentDescription = contentDesc }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(tag),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 18.sp,
+                ),
+                color = if (emphasized) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.height(18.dp),
+            )
+            Text(
+                text = syntaxHint,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                ),
+                color = if (emphasized) colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
