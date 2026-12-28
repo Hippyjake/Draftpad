@@ -60,7 +60,17 @@ function AttachmentImage({ fileName, alt }: { fileName: string; alt: string }) {
   );
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({
+  language,
+  code,
+  startLine,
+  endLine,
+}: {
+  language: string;
+  code: string;
+  startLine: number;
+  endLine: number;
+}) {
   const [copied, setCopied] = useState(false);
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
@@ -69,6 +79,8 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   };
   return (
     <div
+      data-source-line={startLine}
+      data-source-end-line={endLine}
       className="my-4 overflow-hidden rounded-xl border"
       style={{ borderColor: 'var(--code-border)', backgroundColor: 'var(--code-bg)' }}
     >
@@ -262,17 +274,28 @@ export function MarkdownView({
               | 'h5'
               | 'h6';
             return (
-              <Tag key={i} className={cls}>
+              <Tag
+                key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
+                className={cls}
+              >
                 {renderInline(block.text, `h-${i}`)}
               </Tag>
             );
           }
           case 'paragraph':
-            return <p key={i}>{renderInline(block.text, `p-${i}`)}</p>;
+            return (
+              <p key={i} data-source-line={block.startLine} data-source-end-line={block.endLine}>
+                {renderInline(block.text, `p-${i}`)}
+              </p>
+            );
           case 'blockquote':
             return (
               <blockquote
                 key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
                 className="border-l-[3px] border-ink-primary pl-4 italic text-ink-subtle"
               >
                 {renderInline(block.text, `bq-${i}`)}
@@ -283,6 +306,8 @@ export function MarkdownView({
             return (
               <div
                 key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
                 className="my-3 rounded-xl border-l-4 bg-paper-surface-low px-4 py-3"
                 style={{ borderLeftColor: meta.color }}
               >
@@ -302,14 +327,31 @@ export function MarkdownView({
             );
           }
           case 'code':
-            return <CodeBlock key={i} language={block.language} code={block.code} />;
+            return (
+              <CodeBlock
+                key={i}
+                language={block.language}
+                code={block.code}
+                startLine={block.startLine}
+                endLine={block.endLine}
+              />
+            );
           case 'hr':
-            return <hr key={i} className="my-5 border-paper-outline-soft" />;
+            return (
+              <hr
+                key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
+                className="my-5 border-paper-outline-soft"
+              />
+            );
           case 'list': {
             const ListTag = block.ordered ? 'ol' : 'ul';
             return (
               <ListTag
                 key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
                 className={block.ordered ? 'list-decimal space-y-1.5 pl-6' : 'space-y-1.5 pl-5'}
               >
                 {block.items.map((item, j) => {
@@ -350,7 +392,12 @@ export function MarkdownView({
           }
           case 'table':
             return (
-              <div key={i} className="my-4 overflow-x-auto rounded-xl border border-paper-outline-soft">
+              <div
+                key={i}
+                data-source-line={block.startLine}
+                data-source-end-line={block.endLine}
+                className="my-4 overflow-x-auto rounded-xl border border-paper-outline-soft"
+              >
                 <table className="w-full border-collapse text-left text-sm">
                   <thead className="bg-paper-surface-mid">
                     <tr>

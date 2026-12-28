@@ -137,6 +137,11 @@ export function App() {
 
   const autoSyncTimer = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editorPaneRef = useRef<HTMLTextAreaElement>(null);
+  const previewPaneRef = useRef<HTMLDivElement>(null);
+  const scrollFractionRef = useRef(0);
+  const syncLockRef = useRef<'editor' | 'preview' | null>(null);
+  const syncUnlockTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -208,6 +213,168 @@ export function App() {
     () => (activeNote ? buildBacklinks(activeNote.title, notes, activeNote.syncId) : []),
     [activeNote, notes]
   );
+
+  const totalEditorLines = useMemo(() => {
+    if (!activeNote?.content) return 1;
+    let count = 1;
+    for (let i = 0; i < activeNote.content.length; i++) {
+      if (activeNote.content.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }, [activeNote?.content]);
+
+  const lockScrollSource = useCallback((source: 'editor' | 'preview') => {
+    syncLockRef.current = source;
+    if (syncUnlockTimerRef.current !== null) {
+      window.clearTimeout(syncUnlockTimerRef.current);
+    }
+    syncUnlockTimerRef.current = window.setTimeout(() => {
+      syncLockRef.current = null;
+      syncUnlockTimerRef.current = null;
+    }, 60);
+  }, []);
+
+  const getPreviewAnchors = useCallback((previewEl: HTMLDivElement) => {
+    const containerTop = previewEl.getBoundingClientRect().top;
+    const nodes = previewEl.querySelectorAll<HTMLElement>('[data-source-line]');
+    const anchors: Array<{ top: number; startLine: number; endLine: number }> = [];
+    nodes.forEach((node) => {
+      const startLine = Number(node.dataset.sourceLine);
+      if (Number.isNaN(startLine)) return;
+      const endLine = Number(node.dataset.sourceEndLine ?? startLine);
+      const top = node.getBoundingClientRect().top - containerTop + previewEl.scrollTop;
+      anchors.push({ top, startLine, endLine: Number.isNaN(endLine) ? startLine : endLine });
+    });
+    return anchors;
+  }, []);
+
+  const scrollPreviewToFraction = useCallback(
+    (fraction: number) => {
+      const previewEl = previewPaneRef.current;
+      if (!previewEl) return;
+      const maxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+      if (maxScroll <= 0) {
+        previewEl.scrollTop = 0;
+        return;
+      }
+      const clamped = Math.min(1, Math.max(0, fraction));
+      if (clamped <= 0.001) {
+        previewEl.scrollTop = 0;
+        return;
+      }
+      if (clamped >= 0.995) {
+        previewEl.scrollTop = maxScroll;
+        return;
+      }
+      const anchors = getPreviewAnchors(previewEl);
+      if (anchors.length === 0) {
+        previewEl.scrollTop = clamped * maxScroll;
+        return;
+      }
+      const maxLine = Math.max(1, totalEditorLines - 1);
+      const targetLine = clamped * maxLine;
+      let idx = 0;
+      for (let i = 0; i < anchors.length; i++) {
+        if (anchors[i].startLine <= targetLine) idx = i;
+        else break;
+      }
+      const current = anchors[idx];
+      const next = anchors[idx + 1];
+      const nextStartLine = next ? next.startLine : Math.max(current.startLine + 1, totalEditorLines);
+      const nextTop = next ? next.top : previewEl.scrollHeight;
+      const lineSpan = Math.max(1, nextStartLine - current.startLine);
+      const within = Math.min(1, Math.max(0, (targetLine - current.startLine) / lineSpan));
+      const targetTop = current.top + within * Math.max(0, nextTop - current.top);
+      previewEl.scrollTop = Math.min(maxScroll, Math.max(0, targetTop));
+    },
+    [getPreviewAnchors, totalEditorLines]
+  );
+
+  const computePreviewFraction = useCallback((): number => {
+    const previewEl = previewPaneRef.current;
+    if (!previewEl) return 0;
+    const maxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+    if (maxScroll <= 0 || previewEl.scrollTop <= 1) return 0;
+    if (previewEl.scrollTop >= maxScroll - 2) return 1;
+    const anchors = getPreviewAnchors(previewEl);
+    if (anchors.length === 0) return previewEl.scrollTop / maxScroll;
+    const scrollTop = previewEl.scrollTop;
+    let idx = 0;
+    for (let i = 0; i < anchors.length; i++) {
+      if (anchors[i].top <= scrollTop + 2) idx = i;
+      else break;
+    }
+    const current = anchors[idx];
+    const next = anchors[idx + 1];
+    const nextStartLine = next ? next.startLine : Math.max(current.startLine + 1, totalEditorLines);
+    const nextTop = next ? next.top : previewEl.scrollHeight;
+    const pxSpan = Math.max(1, nextTop - current.top);
+    const ratio = Math.min(1, Math.max(0, (scrollTop - current.top) / pxSpan));
+    const linePos = current.startLine + ratio * (nextStartLine - current.startLine);
+    return Math.min(1, Math.max(0, linePos / Math.max(1, totalEditorLines - 1)));
+  }, [getPreviewAnchors, totalEditorLines]);
+
+  const handleEditorScroll = useCallback(() => {
+    if (syncLockRef.current === 'preview') return;
+    const editorEl = editorPaneRef.current;
+    if (!editorEl) return;
+    const maxScroll = Math.max(0, editorEl.scrollHeight - editorEl.clientHeight);
+    const fraction = maxScroll > 0 ? Math.min(1, Math.max(0, editorEl.scrollTop / maxScroll)) : 0;
+    scrollFractionRef.current = fraction;
+    if (editorMode === 'split' && previewPaneRef.current) {
+      lockScrollSource('editor');
+      scrollPreviewToFraction(fraction);
+    }
+  }, [editorMode, lockScrollSource, scrollPreviewToFraction]);
+
+  const handlePreviewScroll = useCallback(() => {
+    if (syncLockRef.current === 'editor') return;
+    const previewEl = previewPaneRef.current;
+    if (!previewEl) return;
+    const fraction = computePreviewFraction();
+    scrollFractionRef.current = fraction;
+    if (editorMode === 'split' && editorPaneRef.current) {
+      const editorEl = editorPaneRef.current;
+      const maxScroll = Math.max(0, editorEl.scrollHeight - editorEl.clientHeight);
+      lockScrollSource('preview');
+      editorEl.scrollTop = fraction * maxScroll;
+    }
+  }, [editorMode, computePreviewFraction, lockScrollSource]);
+
+  // Reset scroll position when switching notes
+  useEffect(() => {
+    scrollFractionRef.current = 0;
+    if (editorPaneRef.current) editorPaneRef.current.scrollTop = 0;
+    if (previewPaneRef.current) previewPaneRef.current.scrollTop = 0;
+  }, [activeNoteId]);
+
+  // Restore saved scroll position when switching between Edit / Split / Preview
+  useEffect(() => {
+    if (view !== 'library') return;
+    const frame = window.requestAnimationFrame(() => {
+      const fraction = scrollFractionRef.current;
+      const editorEl = editorPaneRef.current;
+      const previewEl = previewPaneRef.current;
+      if (editorEl) {
+        const maxScroll = Math.max(0, editorEl.scrollHeight - editorEl.clientHeight);
+        lockScrollSource('editor');
+        editorEl.scrollTop = fraction * maxScroll;
+      }
+      if (previewEl) {
+        if (!editorEl) lockScrollSource('preview');
+        scrollPreviewToFraction(fraction);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [editorMode, view, lockScrollSource, scrollPreviewToFraction]);
+
+  useEffect(() => {
+    return () => {
+      if (syncUnlockTimerRef.current !== null) {
+        window.clearTimeout(syncUnlockTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleUpdatePrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
@@ -779,6 +946,8 @@ export function App() {
                   <div className="flex min-h-0 flex-1 overflow-hidden">
                     {editorMode !== 'preview' && (
                       <textarea
+                        ref={editorPaneRef}
+                        onScroll={handleEditorScroll}
                         value={activeNote.content}
                         onChange={(e) => void handleEditNote({ content: e.target.value })}
                         placeholder="Write Markdown, [[WikiLinks]], #tags, checklists (- [ ] ), or drag photos here…"
@@ -789,6 +958,8 @@ export function App() {
                     )}
                     {editorMode !== 'edit' && (
                       <div
+                        ref={previewPaneRef}
+                        onScroll={handlePreviewScroll}
                         className={`h-full overflow-y-auto p-6 lg:px-10 ${
                           editorMode === 'split' ? 'w-1/2' : 'w-full max-w-4xl mx-auto'
                         }`}

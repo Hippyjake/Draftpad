@@ -2,7 +2,7 @@ import type { NoteRecord } from './types';
 
 export type CalloutKind = 'note' | 'tip' | 'warning' | 'important';
 
-export type BlockNode =
+export type BlockNode = (
   | { type: 'heading'; level: number; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'blockquote'; text: string }
@@ -10,7 +10,8 @@ export type BlockNode =
   | { type: 'code'; language: string; code: string }
   | { type: 'hr' }
   | { type: 'list'; ordered: boolean; items: ListItem[] }
-  | { type: 'table'; headers: string[]; rows: string[][] };
+  | { type: 'table'; headers: string[]; rows: string[][] }
+) & { startLine: number; endLine: number };
 
 export interface ListItem {
   text: string;
@@ -62,6 +63,7 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
     // Fenced code block
     const fence = line.match(/^```(\w*)\s*$/);
     if (fence) {
+      const startLine = i;
       const lang = fence[1] || 'text';
       const codeLines: string[] = [];
       i++;
@@ -70,13 +72,13 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
         i++;
       }
       if (i < lines.length) i++;
-      blocks.push({ type: 'code', language: lang, code: codeLines.join('\n') });
+      blocks.push({ type: 'code', language: lang, code: codeLines.join('\n'), startLine, endLine: Math.max(startLine, i - 1) });
       continue;
     }
 
     // Horizontal rule
     if (/^\s*([-*_]){3,}\s*$/.test(line)) {
-      blocks.push({ type: 'hr' });
+      blocks.push({ type: 'hr', startLine: i, endLine: i });
       i++;
       continue;
     }
@@ -84,18 +86,20 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
     // Heading
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      blocks.push({ type: 'heading', level: heading[1].length, text: heading[2].trim() });
+      blocks.push({ type: 'heading', level: heading[1].length, text: heading[2].trim(), startLine: i, endLine: i });
       i++;
       continue;
     }
 
     // Blockquote / Callout
     if (/^\s*>\s?/.test(line)) {
+      const startLine = i;
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
         i++;
       }
+      const endLine = Math.max(startLine, i - 1);
       const first = quoteLines[0]?.trim() ?? '';
       const calloutMatch = CALLOUT_REGEX.exec(first);
       if (calloutMatch) {
@@ -107,9 +111,11 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
           kind,
           title,
           body: quoteLines.slice(1).join('\n').trim(),
+          startLine,
+          endLine,
         });
       } else {
-        blocks.push({ type: 'blockquote', text: quoteLines.join('\n').trim() });
+        blocks.push({ type: 'blockquote', text: quoteLines.join('\n').trim(), startLine, endLine });
       }
       continue;
     }
@@ -120,6 +126,7 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
       i + 1 < lines.length &&
       /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])
     ) {
+      const startLine = i;
       const parseRow = (row: string) =>
         row
           .trim()
@@ -134,12 +141,13 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
         rows.push(parseRow(lines[i]));
         i++;
       }
-      blocks.push({ type: 'table', headers, rows });
+      blocks.push({ type: 'table', headers, rows, startLine, endLine: Math.max(startLine, i - 1) });
       continue;
     }
 
     // Unordered list / Checklist
     if (CHECKBOX_REGEX.test(line) || BULLET_REGEX.test(line)) {
+      const startLine = i;
       const items: ListItem[] = [];
       while (i < lines.length) {
         const cb = CHECKBOX_REGEX.exec(lines[i]);
@@ -156,12 +164,13 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
         }
         break;
       }
-      blocks.push({ type: 'list', ordered: false, items });
+      blocks.push({ type: 'list', ordered: false, items, startLine, endLine: Math.max(startLine, i - 1) });
       continue;
     }
 
     // Ordered list
     if (ORDERED_REGEX.test(line)) {
+      const startLine = i;
       const items: ListItem[] = [];
       while (i < lines.length) {
         const ord = ORDERED_REGEX.exec(lines[i]);
@@ -169,11 +178,12 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
         items.push({ text: ord[2], lineIndex: i, checked: null });
         i++;
       }
-      blocks.push({ type: 'list', ordered: true, items });
+      blocks.push({ type: 'list', ordered: true, items, startLine, endLine: Math.max(startLine, i - 1) });
       continue;
     }
 
     // Paragraph
+    const startLine = i;
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -189,7 +199,7 @@ export function parseMarkdownBlocks(markdown: string): BlockNode[] {
       paraLines.push(lines[i]);
       i++;
     }
-    blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+    blocks.push({ type: 'paragraph', text: paraLines.join(' '), startLine, endLine: Math.max(startLine, i - 1) });
   }
 
   return blocks;
