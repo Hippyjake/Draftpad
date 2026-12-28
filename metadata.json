@@ -1,0 +1,6 @@
+{
+  "name": "Draftpad",
+  "description": "A Material 3 Markdown editor, viewer, and personal wiki with GFM syntax highlighting, [[wiki links]], backlinks, knowledge graph, local file saving, and HTML/PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

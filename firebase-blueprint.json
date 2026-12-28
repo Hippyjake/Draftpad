@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "CloudNote": {
+      "title": "CloudNote",
+      "description": "Synced Markdown note metadata, content, and tombstone flag scoped to the owner.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Note display title." },
+        "collection": { "type": "string", "description": "Folder/collection name." },
+        "content": { "type": "string", "description": "Full Markdown body." },
+        "contentHash": { "type": "string", "description": "SHA-256 hex hash of normalized note payload." },
+        "pinned": { "type": "boolean", "description": "Whether the note is pinned." },
+        "deleted": { "type": "boolean", "description": "Tombstone flag when deleted." },
+        "clientCreatedAt": { "type": "integer", "description": "Original client creation epoch millis." },
+        "clientUpdatedAt": { "type": "integer", "description": "Client last edit epoch millis." },
+        "deviceId": { "type": "string", "description": "Opaque device identifier that last wrote this revision." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on write." }
+      },
+      "required": [
+        "title",
+        "collection",
+        "content",
+        "contentHash",
+        "pinned",
+        "deleted",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudTemplate": {
+      "title": "CloudTemplate",
+      "description": "Synced custom note template scoped to the owner.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Template display name." },
+        "description": { "type": "string", "description": "Short description of the template." },
+        "defaultTitle": { "type": "string", "description": "Default title used when creating a note from the template." },
+        "collection": { "type": "string", "description": "Default collection for notes created from this template." },
+        "content": { "type": "string", "description": "Template Markdown body." },
+        "contentHash": { "type": "string", "description": "SHA-256 hex hash of normalized template payload." },
+        "deleted": { "type": "boolean", "description": "Tombstone flag when deleted." },
+        "clientCreatedAt": { "type": "integer", "description": "Original client creation epoch millis." },
+        "clientUpdatedAt": { "type": "integer", "description": "Client last edit epoch millis." },
+        "deviceId": { "type": "string", "description": "Opaque device identifier that last wrote this revision." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on write." }
+      },
+      "required": [
+        "name",
+        "description",
+        "defaultTitle",
+        "collection",
+        "content",
+        "contentHash",
+        "deleted",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudAttachmentMeta": {
+      "title": "CloudAttachmentMeta",
+      "description": "Metadata manifest for a compressed photo attachment stored in Firestore chunks.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "description": "Local safe attachment file name." },
+        "mimeType": { "type": "string", "description": "Image MIME type (e.g. image/jpeg)." },
+        "byteSize": { "type": "integer", "description": "Total compressed binary size in bytes." },
+        "chunkCount": { "type": "integer", "description": "Number of ordered base64 chunk documents." },
+        "contentHash": { "type": "string", "description": "SHA-256 hex checksum of the compressed bytes." },
+        "deleted": { "type": "boolean", "description": "Tombstone flag when deleted." },
+        "clientUpdatedAt": { "type": "integer", "description": "Client timestamp when uploaded." },
+        "deviceId": { "type": "string", "description": "Opaque device identifier." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on write." }
+      },
+      "required": [
+        "fileName",
+        "mimeType",
+        "byteSize",
+        "chunkCount",
+        "contentHash",
+        "deleted",
+        "clientUpdatedAt",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudAttachmentChunk": {
+      "title": "CloudAttachmentChunk",
+      "description": "Single base64-encoded slice of a compressed photo attachment kept well under Firestore's 1 MiB limit.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer", "description": "Zero-based chunk sequence index." },
+        "dataBase64": { "type": "string", "description": "Base64-encoded binary slice without newlines." },
+        "contentHash": { "type": "string", "description": "SHA-256 hex checksum of the complete compressed image." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp() on write." }
+      },
+      "required": [
+        "index",
+        "dataBase64",
+        "contentHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/notes/{syncId}": {
+      "schema": { "$ref": "CloudNote" },
+      "description": "Private per-user synced notes."
+    },
+    "/users/{userId}/templates/{syncId}": {
+      "schema": { "$ref": "CloudTemplate" },
+      "description": "Private per-user synced custom templates."
+    },
+    "/users/{userId}/attachments/{fileKey}": {
+      "schema": { "$ref": "CloudAttachmentMeta" },
+      "description": "Private per-user attachment metadata manifests."
+    },
+    "/users/{userId}/attachments/{fileKey}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "CloudAttachmentChunk" },
+      "description": "Private per-user chunked compressed photo payloads."
+    }
+  }
+}

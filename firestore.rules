@@ -1,0 +1,192 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidCloudNote(data) {
+      return data.title is string && data.title.size() <= 300 &&
+             data.collection is string && data.collection.size() >= 1 && data.collection.size() <= 120 &&
+             data.content is string && data.content.size() <= 500000 &&
+             data.contentHash is string && data.contentHash.size() >= 1 && data.contentHash.size() <= 128 &&
+             data.pinned is bool &&
+             data.deleted is bool &&
+             data.clientCreatedAt is int && data.clientCreatedAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudTemplate(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.defaultTitle is string && data.defaultTitle.size() <= 200 &&
+             data.collection is string && data.collection.size() >= 1 && data.collection.size() <= 120 &&
+             data.content is string && data.content.size() <= 200000 &&
+             data.contentHash is string && data.contentHash.size() >= 1 && data.contentHash.size() <= 128 &&
+             data.deleted is bool &&
+             data.clientCreatedAt is int && data.clientCreatedAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudAttachmentMeta(data) {
+      return data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 64 &&
+             data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 15000000 &&
+             data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 50 &&
+             data.contentHash is string && data.contentHash.size() >= 1 && data.contentHash.size() <= 128 &&
+             data.deleted is bool &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudAttachmentChunk(data) {
+      return data.index is int && data.index >= 0 && data.index <= 49 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 520000 &&
+             data.contentHash is string && data.contentHash.size() >= 1 && data.contentHash.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /notes/{syncId} {
+        allow get: if isOwner(userId) && isValidId(syncId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(syncId) &&
+                         incoming().keys().hasAll([
+                           'title', 'collection', 'content', 'contentHash', 'pinned',
+                           'deleted', 'clientCreatedAt', 'clientUpdatedAt', 'deviceId',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'title', 'collection', 'content', 'contentHash', 'pinned',
+                           'deleted', 'clientCreatedAt', 'clientUpdatedAt', 'deviceId',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudNote(incoming());
+        allow update: if isValidCloudNote(incoming()) &&
+                         isOwner(userId) &&
+                         isValidId(syncId) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'collection', 'content', 'contentHash', 'pinned',
+                           'deleted', 'clientCreatedAt', 'clientUpdatedAt', 'deviceId',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(syncId);
+      }
+
+      match /templates/{syncId} {
+        allow get: if isOwner(userId) && isValidId(syncId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(syncId) &&
+                         incoming().keys().hasAll([
+                           'name', 'description', 'defaultTitle', 'collection', 'content',
+                           'contentHash', 'deleted', 'clientCreatedAt', 'clientUpdatedAt',
+                           'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'name', 'description', 'defaultTitle', 'collection', 'content',
+                           'contentHash', 'deleted', 'clientCreatedAt', 'clientUpdatedAt',
+                           'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudTemplate(incoming());
+        allow update: if isValidCloudTemplate(incoming()) &&
+                         isOwner(userId) &&
+                         isValidId(syncId) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'description', 'defaultTitle', 'collection', 'content',
+                           'contentHash', 'deleted', 'clientCreatedAt', 'clientUpdatedAt',
+                           'deviceId', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(syncId);
+      }
+
+      match /attachments/{fileKey} {
+        allow get: if isOwner(userId) && isValidId(fileKey);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(fileKey) &&
+                         incoming().keys().hasAll([
+                           'fileName', 'mimeType', 'byteSize', 'chunkCount', 'contentHash',
+                           'deleted', 'clientUpdatedAt', 'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'fileName', 'mimeType', 'byteSize', 'chunkCount', 'contentHash',
+                           'deleted', 'clientUpdatedAt', 'deviceId', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudAttachmentMeta(incoming());
+        allow update: if isValidCloudAttachmentMeta(incoming()) &&
+                         isOwner(userId) &&
+                         isValidId(fileKey) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fileName', 'mimeType', 'byteSize', 'chunkCount', 'contentHash',
+                           'deleted', 'clientUpdatedAt', 'deviceId', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(fileKey);
+
+        match /chunks/{chunkIndex} {
+          allow get: if isOwner(userId) && isValidId(fileKey) && isValidId(chunkIndex);
+          allow list: if isOwner(userId) && isValidId(fileKey);
+          allow create: if isOwner(userId) &&
+                           isValidId(fileKey) &&
+                           isValidId(chunkIndex) &&
+                           incoming().keys().hasAll([
+                             'index', 'dataBase64', 'contentHash', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'index', 'dataBase64', 'contentHash', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidCloudAttachmentChunk(incoming());
+          allow update: if isValidCloudAttachmentChunk(incoming()) &&
+                           isOwner(userId) &&
+                           isValidId(fileKey) &&
+                           isValidId(chunkIndex) &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'index', 'dataBase64', 'contentHash', 'updatedAt'
+                           ]);
+          allow delete: if isOwner(userId) && isValidId(fileKey) && isValidId(chunkIndex);
+        }
+      }
+    }
+  }
+}
