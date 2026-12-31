@@ -242,32 +242,52 @@ class LibraryViewModel(
         graphCollectionFilter.value = if (graphCollectionFilter.value == collection) null else collection
     }
 
+    private var isCreatingNote: Boolean = false
+
     fun createNote(template: NoteTemplate, defaultCollection: String, onCreated: (String) -> Unit) {
+        if (isCreatingNote) return
+        isCreatingNote = true
         viewModelScope.launch {
-            val note = repository.createNoteFromTemplate(
-                template = template,
-                defaultCollection = defaultCollection,
-            )
-            onCreated(note.id)
+            try {
+                val note = repository.createNoteFromTemplate(
+                    template = template,
+                    defaultCollection = defaultCollection,
+                )
+                onCreated(note.id)
+            } finally {
+                isCreatingNote = false
+            }
         }
     }
 
     fun createNoteWithTitle(title: String, defaultCollection: String, onCreated: (String) -> Unit) {
+        if (isCreatingNote) return
+        isCreatingNote = true
         viewModelScope.launch {
-            val clean = title.trim().ifEmpty { "Untitled Note" }
-            val note = repository.createNote(
-                title = clean,
-                content = "# $clean\n\n",
-                collection = defaultCollection,
-            )
-            onCreated(note.id)
+            try {
+                val clean = title.trim().ifEmpty { "Untitled Note" }
+                val note = repository.createNote(
+                    title = clean,
+                    content = "# $clean\n\n",
+                    collection = defaultCollection,
+                )
+                onCreated(note.id)
+            } finally {
+                isCreatingNote = false
+            }
         }
     }
 
     fun openOrCreateDailyNote(onReady: (String) -> Unit) {
+        if (isCreatingNote) return
+        isCreatingNote = true
         viewModelScope.launch {
-            val note = repository.openOrCreateDailyNote()
-            onReady(note.id)
+            try {
+                val note = repository.openOrCreateDailyNote()
+                onReady(note.id)
+            } finally {
+                isCreatingNote = false
+            }
         }
     }
 

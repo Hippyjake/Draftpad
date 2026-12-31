@@ -90,6 +90,8 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,7 +99,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import java.io.File
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -108,9 +112,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -285,55 +291,107 @@ fun EditorScreen(
     }
 
     val colorScheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     val previewListState = rememberLazyListState()
     val editorScrollState = rememberScrollState()
-    var isSyncingScroll by remember { mutableStateOf(false) }
+    val editorDragged by editorScrollState.interactionSource.collectIsDraggedAsState()
+    val previewDragged by previewListState.interactionSource.collectIsDraggedAsState()
+    var activeScrollLeader by remember(state.note?.id) { mutableStateOf(ScrollSyncLeader.NONE) }
+    var isDrivingEditor by remember(state.note?.id) { mutableStateOf(false) }
+    var isDrivingPreview by remember(state.note?.id) { mutableStateOf(false) }
+    var editorTextLayout by remember(state.note?.id) { mutableStateOf<TextLayoutResult?>(null) }
+    val previewItemHeights = remember(state.note?.id) { mutableMapOf<Int, Int>() }
+    val editorTopPaddingPx = with(density) { EDITOR_TOP_PADDING_DP.roundToPx() }
+    val previewSpacingPx = with(density) { PREVIEW_ITEM_SPACING_DP.roundToPx() }
 
-    val totalLines = remember(state.fieldValue.text) {
-        maxOf(1, state.fieldValue.text.count { it == '\n' } + 1)
+    val lineStartOffsets = remember(state.fieldValue.text) {
+        computeLineStartOffsets(state.fieldValue.text)
+    }
+    val totalLines = maxOf(1, lineStartOffsets.size)
+
+    fun cacheVisiblePreviewHeights() {
+        val visible = previewListState.layoutInfo.visibleItemsInfo
+        for (item in visible) {
+            if (item.size > 0) previewItemHeights[item.index] = item.size
+        }
     }
 
-    // Helper: scroll Preview LazyColumn to match a normalized line position (0f..1f)
-    suspend fun scrollPreviewToFraction(fraction: Float) {
+    fun estimatePreviewItemHeight(index: Int): Int {
+        cacheVisiblePreviewHeights()
+        previewItemHeights[index]?.let { return it }
+        if (previewItemHeights.isEmpty()) return 0
+        return previewItemHeights.values.average().roundToInt()
+    }
+
+    fun currentEditorSourceLine(): Float {
+        val max = editorScrollState.maxValue
+        val fallbackFraction = if (max > 0) (editorScrollState.value.toFloat() / max.toFloat()).coerceIn(0f, 1f) else 0f
+        return editorScrollToSourceLine(
+            scrollPx = editorScrollState.value,
+            topPaddingPx = editorTopPaddingPx,
+            layout = editorTextLayout,
+            textLength = state.fieldValue.text.length,
+            lineStarts = lineStartOffsets,
+            canScrollForward = editorScrollState.canScrollForward,
+            totalLines = totalLines,
+            fallbackFraction = fallbackFraction,
+        )
+    }
+
+    // Helper: scroll Preview LazyColumn to align a continuous 0-based Markdown source line at the top edge
+    suspend fun scrollPreviewToSourceLine(sourceLine: Float) {
         val blocks = state.parsed.blocks
         if (blocks.isEmpty()) return
-        val clamped = fraction.coerceIn(0f, 1f)
-        if (clamped <= 0.001f) {
+        val maxLine = maxOf(0, totalLines - 1).toFloat()
+        val clampedLine = sourceLine.coerceIn(0f, maxLine)
+        if (clampedLine <= 0.001f) {
             previewListState.scrollToItem(0, 0)
             return
         }
-        if (clamped >= 0.995f) {
+        if (maxLine > 0f && clampedLine >= maxLine - 0.001f) {
             val lastIdx = (previewListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(blocks.lastIndex)
             previewListState.scrollToItem(lastIdx, 10_000)
             return
         }
-        val targetLine = clamped * maxOf(1, totalLines - 1)
-        val blockIdx = blocks.indexOfLast { it.startLine <= targetLine }.coerceAtLeast(0)
+        val blockIdx = blocks.indexOfLast { it.startLine <= clampedLine }.coerceAtLeast(0)
         val blockStart = blocks[blockIdx].startLine.toFloat()
-        val nextStart = blocks.getOrNull(blockIdx + 1)?.startLine?.toFloat() ?: maxOf(blockStart + 1f, totalLines.toFloat())
+        val nextStart = blocks.getOrNull(blockIdx + 1)?.startLine?.toFloat()
+            ?: maxOf(blockStart + 1f, totalLines.toFloat())
         val span = (nextStart - blockStart).coerceAtLeast(1f)
-        val withinBlock = ((targetLine - blockStart) / span).coerceIn(0f, 1f)
-        val visibleSize = previewListState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.index == blockIdx }?.size ?: 0
-        val offsetPx = if (visibleSize > 0) (withinBlock * visibleSize).roundToInt() else 0
+        val withinBlock = ((clampedLine - blockStart) / span).coerceIn(0f, 1f)
+        val estimatedHeight = estimatePreviewItemHeight(blockIdx)
+        val stride = estimatedHeight + previewSpacingPx
+        val offsetPx = if (estimatedHeight > 0) (withinBlock * stride).roundToInt().coerceIn(0, stride) else 0
         previewListState.scrollToItem(blockIdx, offsetPx)
+        cacheVisiblePreviewHeights()
     }
 
-    // Helper: derive normalized line position (0f..1f) from current Preview scroll
-    fun computePreviewFraction(): Float {
+    suspend fun scrollPreviewToFraction(fraction: Float) {
+        val targetLine = fraction.coerceIn(0f, 1f) * maxOf(0, totalLines - 1)
+        scrollPreviewToSourceLine(targetLine)
+    }
+
+    // Helper: derive continuous 0-based Markdown source line from current Preview scroll
+    fun computePreviewSourceLine(): Float {
         val blocks = state.parsed.blocks
         if (blocks.isEmpty()) return 0f
+        cacheVisiblePreviewHeights()
         if (!previewListState.canScrollBackward) return 0f
-        if (!previewListState.canScrollForward) return 1f
+        if (!previewListState.canScrollForward) return maxOf(0, totalLines - 1).toFloat()
         val firstIdx = previewListState.firstVisibleItemIndex.coerceIn(0, blocks.lastIndex)
         val blockStart = blocks[firstIdx].startLine.toFloat()
-        val nextStart = blocks.getOrNull(firstIdx + 1)?.startLine?.toFloat() ?: maxOf(blockStart + 1f, totalLines.toFloat())
+        val nextStart = blocks.getOrNull(firstIdx + 1)?.startLine?.toFloat()
+            ?: maxOf(blockStart + 1f, totalLines.toFloat())
         val span = (nextStart - blockStart).coerceAtLeast(1f)
-        val itemSize = previewListState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.index == firstIdx }?.size ?: 1
-        val inBlock = (previewListState.firstVisibleItemScrollOffset.toFloat() / maxOf(1, itemSize)).coerceIn(0f, 1f)
-        val linePos = blockStart + inBlock * span
-        return (linePos / maxOf(1f, (totalLines - 1).toFloat())).coerceIn(0f, 1f)
+        val itemHeight = previewItemHeights[firstIdx]?.takeIf { it > 0 } ?: 1
+        val stride = maxOf(1f, (itemHeight + previewSpacingPx).toFloat())
+        val inBlock = (previewListState.firstVisibleItemScrollOffset.toFloat() / stride).coerceIn(0f, 1f)
+        return (blockStart + inBlock * span).coerceIn(0f, maxOf(0, totalLines - 1).toFloat())
+    }
+
+    fun sourceLineToFraction(sourceLine: Float): Float {
+        val maxLine = maxOf(1f, (totalLines - 1).toFloat())
+        return if (totalLines <= 1) 0f else (sourceLine / maxLine).coerceIn(0f, 1f)
     }
 
     // Smooth breathing pulse for the status dot while saving
@@ -357,28 +415,57 @@ fun EditorScreen(
         label = "save_dot_color",
     )
 
+    // Keep Preview item height cache warm whenever visible layout updates
+    LaunchedEffect(previewListState, state.note?.id) {
+        snapshotFlow { previewListState.layoutInfo.visibleItemsInfo.map { it.index to it.size } }
+            .distinctUntilChanged()
+            .collect { visible ->
+                for ((idx, size) in visible) {
+                    if (size > 0) previewItemHeights[idx] = size
+                }
+            }
+    }
+
+    // Update scroll leader deterministically when user grabs either pane
+    LaunchedEffect(editorDragged, previewDragged, state.note?.id) {
+        when {
+            editorDragged -> activeScrollLeader = ScrollSyncLeader.EDITOR
+            previewDragged -> activeScrollLeader = ScrollSyncLeader.PREVIEW
+        }
+    }
+
     // Jump both Editor and Preview to explicit line requests (Outline, Search, Find Next/Prev)
     LaunchedEffect(state.scrollToLineRequest, state.parsed.blocks.size) {
         val targetLine = state.scrollToLineRequest ?: return@LaunchedEffect
-        val fraction = if (totalLines > 1) (targetLine.toFloat() / (totalLines - 1).toFloat()).coerceIn(0f, 1f) else 0f
+        val fraction = sourceLineToFraction(targetLine.toFloat())
         onScrollFractionChange(fraction)
-        isSyncingScroll = true
+        activeScrollLeader = ScrollSyncLeader.NONE
+        isDrivingPreview = true
+        isDrivingEditor = true
         try {
             if (state.parsed.blocks.isNotEmpty()) {
                 val blockIdx = state.parsed.blocks.indexOfLast { it.startLine <= targetLine }.coerceAtLeast(0)
                 previewListState.animateScrollToItem(blockIdx)
             }
             if (editorScrollState.maxValue > 0) {
-                val targetPx = (fraction * editorScrollState.maxValue).roundToInt()
+                val targetPx = sourceLineToEditorScrollPx(
+                    sourceLine = targetLine.toFloat(),
+                    topPaddingPx = editorTopPaddingPx,
+                    layout = editorTextLayout,
+                    textLength = state.fieldValue.text.length,
+                    lineStarts = lineStartOffsets,
+                    maxValue = editorScrollState.maxValue,
+                    totalLines = totalLines,
+                )
                 editorScrollState.scrollTo(targetPx)
             }
         } finally {
-            isSyncingScroll = false
+            isDrivingPreview = false
+            isDrivingEditor = false
         }
         onClearScrollRequest()
     }
 
-    val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val isImeVisible = imeBottomPx > 0
     val latestIsImeVisible by rememberUpdatedState(isImeVisible)
@@ -420,16 +507,26 @@ fun EditorScreen(
                 hasRestoredForKey = true
                 return@LaunchedEffect
             }
+            val targetLine = target * maxOf(0, totalLines - 1)
             // Wait until layout measures scrollable content, unless the user already interacted or opened the keyboard.
             if (effectiveMode == EditorViewMode.EDIT || effectiveMode == EditorViewMode.SPLIT) {
                 val max = snapshotFlow { editorScrollState.maxValue }
                     .first { it > 0 || latestIsImeVisible || latestEditorHasFocus || editorScrollState.isScrollInProgress }
                 if (max > 0 && !latestIsImeVisible && !latestEditorHasFocus && !editorScrollState.isScrollInProgress) {
-                    isSyncingScroll = true
+                    isDrivingEditor = true
                     try {
-                        editorScrollState.scrollTo((target * max).roundToInt())
+                        val targetPx = sourceLineToEditorScrollPx(
+                            sourceLine = targetLine,
+                            topPaddingPx = editorTopPaddingPx,
+                            layout = editorTextLayout,
+                            textLength = state.fieldValue.text.length,
+                            lineStarts = lineStartOffsets,
+                            maxValue = max,
+                            totalLines = totalLines,
+                        )
+                        editorScrollState.scrollTo(targetPx)
                     } finally {
-                        isSyncingScroll = false
+                        isDrivingEditor = false
                     }
                 }
             }
@@ -442,60 +539,91 @@ fun EditorScreen(
                         .first { it || latestIsImeVisible || previewListState.isScrollInProgress }
                 }
                 if (latestHasParsedBlocks && !latestIsImeVisible && !previewListState.isScrollInProgress) {
-                    isSyncingScroll = true
+                    isDrivingPreview = true
                     try {
                         scrollPreviewToFraction(target)
                     } finally {
-                        isSyncingScroll = false
+                        isDrivingPreview = false
                     }
                 }
             }
             hasRestoredForKey = true
         }
 
-        // Live sync: dragging Editor drives saved fraction and Preview (when visible in Split)
+        // Live sync: Editor drives saved line fraction and Preview (when visible in Split)
         LaunchedEffect(editorScrollState, state.note?.id) {
-            snapshotFlow { editorScrollState.value to editorScrollState.isScrollInProgress }
+            snapshotFlow { Triple(editorScrollState.value, editorScrollState.isScrollInProgress, editorDragged) }
                 .distinctUntilChanged()
-                .collectLatest { (value, dragging) ->
-                    if (isSyncingScroll || !dragging) return@collectLatest
+                .conflate()
+                .collect { (_, scrolling, dragged) ->
+                    if (isDrivingEditor) return@collect
+                    if (!scrolling && !dragged) {
+                        if (activeScrollLeader == ScrollSyncLeader.EDITOR) {
+                            activeScrollLeader = ScrollSyncLeader.NONE
+                        }
+                        return@collect
+                    }
+                    if (activeScrollLeader == ScrollSyncLeader.PREVIEW && !dragged) return@collect
+                    if (activeScrollLeader == ScrollSyncLeader.NONE || dragged) {
+                        activeScrollLeader = ScrollSyncLeader.EDITOR
+                    }
                     hasRestoredForKey = true
-                    val max = editorScrollState.maxValue
-                    if (max <= 0) return@collectLatest
-                    val fraction = (value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
-                    latestOnScrollFractionChange(fraction)
+                    val sourceLine = currentEditorSourceLine()
+                    latestOnScrollFractionChange(sourceLineToFraction(sourceLine))
                     if (latestEffectiveMode == EditorViewMode.SPLIT) {
-                        isSyncingScroll = true
+                        isDrivingPreview = true
                         try {
-                            scrollPreviewToFraction(fraction)
+                            scrollPreviewToSourceLine(sourceLine)
                         } finally {
-                            isSyncingScroll = false
+                            isDrivingPreview = false
                         }
                     }
                 }
         }
 
-        // Live sync: dragging Preview drives saved fraction and Editor (when visible in Split)
+        // Live sync: Preview drives saved line fraction and Editor (when visible in Split)
         LaunchedEffect(previewListState, state.note?.id) {
             snapshotFlow {
-                Triple(
+                val info = Triple(
                     previewListState.firstVisibleItemIndex,
                     previewListState.firstVisibleItemScrollOffset,
                     previewListState.isScrollInProgress,
                 )
+                info to previewDragged
             }
                 .distinctUntilChanged()
-                .collectLatest { (_, _, dragging) ->
-                    if (isSyncingScroll || !dragging) return@collectLatest
+                .conflate()
+                .collect { (info, dragged) ->
+                    val scrolling = info.third
+                    if (isDrivingPreview) return@collect
+                    if (!scrolling && !dragged) {
+                        if (activeScrollLeader == ScrollSyncLeader.PREVIEW) {
+                            activeScrollLeader = ScrollSyncLeader.NONE
+                        }
+                        return@collect
+                    }
+                    if (activeScrollLeader == ScrollSyncLeader.EDITOR && !dragged) return@collect
+                    if (activeScrollLeader == ScrollSyncLeader.NONE || dragged) {
+                        activeScrollLeader = ScrollSyncLeader.PREVIEW
+                    }
                     hasRestoredForKey = true
-                    val fraction = computePreviewFraction()
-                    latestOnScrollFractionChange(fraction)
+                    val sourceLine = computePreviewSourceLine()
+                    latestOnScrollFractionChange(sourceLineToFraction(sourceLine))
                     if (latestEffectiveMode == EditorViewMode.SPLIT && editorScrollState.maxValue > 0) {
-                        isSyncingScroll = true
+                        isDrivingEditor = true
                         try {
-                            editorScrollState.scrollTo((fraction * editorScrollState.maxValue).roundToInt())
+                            val targetPx = sourceLineToEditorScrollPx(
+                                sourceLine = sourceLine,
+                                topPaddingPx = editorTopPaddingPx,
+                                layout = editorTextLayout,
+                                textLength = state.fieldValue.text.length,
+                                lineStarts = lineStartOffsets,
+                                maxValue = editorScrollState.maxValue,
+                                totalLines = totalLines,
+                            )
+                            editorScrollState.scrollTo(targetPx)
                         } finally {
-                            isSyncingScroll = false
+                            isDrivingEditor = false
                         }
                     }
                 }
@@ -532,28 +660,31 @@ fun EditorScreen(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
-                                BasicTextField(
-                                    value = state.title,
-                                    onValueChange = onTitleChange,
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                                        color = colorScheme.onSurface,
-                                    ),
-                                    cursorBrush = SolidColor(colorScheme.primary),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("editor_title_input"),
-                                    decorationBox = { inner ->
-                                        if (state.title.isEmpty()) {
-                                            Text(
-                                                "Untitled Note",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            )
-                                        }
-                                        inner()
-                                    },
-                                )
+                                key(state.note?.id) {
+                                    BasicTextField(
+                                        value = state.title,
+                                        onValueChange = onTitleChange,
+                                        enabled = !state.isLoading && state.note != null,
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                                            color = colorScheme.onSurface,
+                                        ),
+                                        cursorBrush = SolidColor(colorScheme.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("editor_title_input"),
+                                        decorationBox = { inner ->
+                                            if (state.title.isEmpty()) {
+                                                Text(
+                                                    "Untitled Note",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                )
+                                            }
+                                            inner()
+                                        },
+                                    )
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -914,6 +1045,15 @@ fun EditorScreen(
                                     verticalScroll = editorScrollState,
                                     onContentChange = onContentChange,
                                     onFocusChanged = { editorHasFocus = it },
+                                    onTextLayoutChange = { editorTextLayout = it },
+                                    onProgrammaticScroll = { target ->
+                                        isDrivingEditor = true
+                                        try {
+                                            editorScrollState.scrollTo(target)
+                                        } finally {
+                                            isDrivingEditor = false
+                                        }
+                                    },
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
                                 VerticalDivider(color = colorScheme.outlineVariant)
@@ -950,6 +1090,15 @@ fun EditorScreen(
                                             verticalScroll = editorScrollState,
                                             onContentChange = onContentChange,
                                             onFocusChanged = { editorHasFocus = it },
+                                            onTextLayoutChange = { editorTextLayout = it },
+                                            onProgrammaticScroll = { target ->
+                                                isDrivingEditor = true
+                                                try {
+                                                    editorScrollState.scrollTo(target)
+                                                } finally {
+                                                    isDrivingEditor = false
+                                                }
+                                            },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -1157,11 +1306,65 @@ private fun SyntaxEditorPane(
     verticalScroll: ScrollState,
     onContentChange: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
     onFocusChanged: (Boolean) -> Unit = {},
+    onTextLayoutChange: (TextLayoutResult?) -> Unit = {},
+    onProgrammaticScroll: suspend (Int) -> Unit = { verticalScroll.scrollTo(it) },
     modifier: Modifier = Modifier,
 ) {
     val syntax = LocalSyntaxColors.current
     val colorScheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     val horizontalScroll = rememberScrollState()
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var isFocused by remember(state.note?.id) { mutableStateOf(false) }
+    var textLayoutResult by remember(state.note?.id) { mutableStateOf<TextLayoutResult?>(null) }
+
+    val topPaddingPx = with(density) { EDITOR_TOP_PADDING_DP.roundToPx() }
+    val topCursorMarginPx = with(density) { 20.dp.roundToPx() }
+    val bottomCursorMarginPx = with(density) { 36.dp.roundToPx() }
+    val latestOnProgrammaticScroll by rememberUpdatedState(onProgrammaticScroll)
+    val latestOnTextLayoutChange by rememberUpdatedState(onTextLayoutChange)
+
+    // Keep the active cursor line comfortably inside the visible viewport when the keyboard opens,
+    // resizes, autocomplete/toolbar height changes, or the user types/moves the cursor.
+    // Never runs while unfocused or while the user is actively dragging to scroll.
+    LaunchedEffect(
+        isFocused,
+        viewportHeightPx,
+        state.fieldValue.selection.end,
+        state.fieldValue.text.length,
+        textLayoutResult,
+        state.note?.id,
+    ) {
+        if (!isFocused || viewportHeightPx <= 0 || verticalScroll.isScrollInProgress) return@LaunchedEffect
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        if (layout.layoutInput.text.length != state.fieldValue.text.length) return@LaunchedEffect
+
+        val safeOffset = state.fieldValue.selection.end.coerceIn(0, layout.layoutInput.text.length)
+        val cursorRect = layout.getCursorRect(safeOffset)
+        val cursorTop = topPaddingPx + cursorRect.top
+        val cursorBottom = topPaddingPx + cursorRect.bottom
+        val cursorHeight = (cursorBottom - cursorTop).coerceAtLeast(1f)
+
+        val availableSlack = (viewportHeightPx - cursorHeight).coerceAtLeast(0f)
+        val effectiveTopMargin = minOf(topCursorMarginPx.toFloat(), availableSlack * 0.35f)
+        val effectiveBottomMargin = minOf(bottomCursorMarginPx.toFloat(), availableSlack * 0.55f)
+
+        val visibleTop = verticalScroll.value.toFloat()
+        val visibleBottom = visibleTop + viewportHeightPx.toFloat()
+
+        val desiredScroll = when {
+            cursorBottom + effectiveBottomMargin > visibleBottom ->
+                cursorBottom + effectiveBottomMargin - viewportHeightPx
+            cursorTop - effectiveTopMargin < visibleTop ->
+                cursorTop - effectiveTopMargin
+            else -> return@LaunchedEffect
+        }
+
+        val target = desiredScroll.roundToInt().coerceIn(0, verticalScroll.maxValue)
+        if (target != verticalScroll.value && !verticalScroll.isScrollInProgress) {
+            latestOnProgrammaticScroll(target)
+        }
+    }
 
     val visualTransformation = remember(
         colorScheme.primary,
@@ -1192,9 +1395,10 @@ private fun SyntaxEditorPane(
 
     Row(
         modifier = modifier
+            .onSizeChanged { viewportHeightPx = it.height }
             .background(colorScheme.background)
             .verticalScroll(verticalScroll)
-            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 72.dp),
+            .padding(start = 12.dp, end = 12.dp, top = EDITOR_TOP_PADDING_DP, bottom = 72.dp),
     ) {
         if (preferences.showLineNumbers) {
             val gutter = remember(lineCount) { (1..lineCount).joinToString("\n") }
@@ -1217,37 +1421,141 @@ private fun SyntaxEditorPane(
             .weight(1f)
             .then(if (!preferences.wordWrap) Modifier.horizontalScroll(horizontalScroll) else Modifier)
             .padding(horizontal = 4.dp)
-            .onFocusChanged { onFocusChanged(it.isFocused) }
+            .onFocusChanged {
+                isFocused = it.isFocused
+                onFocusChanged(it.isFocused)
+            }
             .testTag("markdown_editor_input")
 
-        BasicTextField(
-            value = state.fieldValue,
-            onValueChange = onContentChange,
-            textStyle = TextStyle(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = fontSize,
-                lineHeight = lineHeight,
-                color = colorScheme.onSurface,
-            ),
-            cursorBrush = SolidColor(colorScheme.primary),
-            visualTransformation = visualTransformation,
-            modifier = fieldModifier,
-            decorationBox = { inner ->
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    if (state.fieldValue.text.isEmpty()) {
-                        Text(
-                            text = "Start writing Markdown… Type / for blocks, [[ for wiki links, or # for tags.",
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                            ),
-                        )
+        key(state.note?.id) {
+            BasicTextField(
+                value = state.fieldValue,
+                onValueChange = onContentChange,
+                enabled = !state.isLoading && state.note != null,
+                onTextLayout = {
+                    textLayoutResult = it
+                    latestOnTextLayoutChange(it)
+                },
+                textStyle = TextStyle(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    color = colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(colorScheme.primary),
+                visualTransformation = visualTransformation,
+                modifier = fieldModifier,
+                decorationBox = { inner ->
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (state.fieldValue.text.isEmpty()) {
+                            Text(
+                                text = "Start writing Markdown… Type / for blocks, [[ for wiki links, or # for tags.",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = fontSize,
+                                    lineHeight = lineHeight,
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                ),
+                            )
+                        }
+                        inner()
                     }
-                    inner()
-                }
-            },
-        )
+                },
+            )
+        }
     }
+}
+
+private val EDITOR_TOP_PADDING_DP = 14.dp
+private val PREVIEW_ITEM_SPACING_DP = 12.dp
+
+private enum class ScrollSyncLeader {
+    NONE,
+    EDITOR,
+    PREVIEW,
+}
+
+private fun computeLineStartOffsets(text: String): IntArray {
+    val starts = ArrayList<Int>(64)
+    starts.add(0)
+    for (i in text.indices) {
+        if (text[i] == '\n') starts.add(i + 1)
+    }
+    return starts.toIntArray()
+}
+
+private fun findHardLineForOffset(lineStarts: IntArray, offset: Int): Int {
+    var lo = 0
+    var hi = lineStarts.lastIndex
+    var best = 0
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (lineStarts[mid] <= offset) {
+            best = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return best
+}
+
+private fun editorScrollToSourceLine(
+    scrollPx: Int,
+    topPaddingPx: Int,
+    layout: TextLayoutResult?,
+    textLength: Int,
+    lineStarts: IntArray,
+    canScrollForward: Boolean,
+    totalLines: Int,
+    fallbackFraction: Float,
+): Float {
+    val maxLine = maxOf(0, totalLines - 1).toFloat()
+    if (scrollPx <= 0 || maxLine <= 0f) return 0f
+    if (!canScrollForward) return maxLine
+    if (layout != null && lineStarts.isNotEmpty() && layout.layoutInput.text.length == textLength && layout.lineCount > 0) {
+        val y = (scrollPx - topPaddingPx).coerceAtLeast(0).toFloat()
+        val visLine = layout.getLineForVerticalPosition(y).coerceIn(0, layout.lineCount - 1)
+        val lineTop = layout.getLineTop(visLine)
+        val lineBottom = layout.getLineBottom(visLine)
+        val lineFrac = ((y - lineTop) / (lineBottom - lineTop).coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val visStartOffset = layout.getLineStart(visLine).coerceIn(0, textLength)
+        val hardLine = findHardLineForOffset(lineStarts, visStartOffset)
+        val hardStart = lineStarts[hardLine].coerceIn(0, textLength)
+        val hardEnd = (lineStarts.getOrElse(hardLine + 1) { textLength + 1 } - 1).coerceIn(hardStart, textLength)
+        val firstVis = layout.getLineForOffset(hardStart).coerceIn(0, layout.lineCount - 1)
+        val lastVis = layout.getLineForOffset(hardEnd).coerceIn(firstVis, layout.lineCount - 1)
+        val visSpan = (lastVis - firstVis + 1).coerceAtLeast(1).toFloat()
+        val withinHardLine = ((visLine - firstVis + lineFrac) / visSpan).coerceIn(0f, 0.9999f)
+        return (hardLine + withinHardLine).coerceIn(0f, maxLine)
+    }
+    return (fallbackFraction.coerceIn(0f, 1f) * maxLine).coerceIn(0f, maxLine)
+}
+
+private fun sourceLineToEditorScrollPx(
+    sourceLine: Float,
+    topPaddingPx: Int,
+    layout: TextLayoutResult?,
+    textLength: Int,
+    lineStarts: IntArray,
+    maxValue: Int,
+    totalLines: Int,
+): Int {
+    if (maxValue <= 0 || sourceLine <= 0.001f) return 0
+    val maxLine = maxOf(0, totalLines - 1).toFloat()
+    if (maxLine > 0f && sourceLine >= maxLine - 0.001f) return maxValue
+    if (layout != null && lineStarts.isNotEmpty() && layout.layoutInput.text.length == textLength && layout.lineCount > 0) {
+        val baseLine = sourceLine.toInt().coerceIn(0, lineStarts.lastIndex)
+        val subFrac = (sourceLine - baseLine).coerceIn(0f, 1f)
+        val hardStart = lineStarts[baseLine].coerceIn(0, textLength)
+        val hardEnd = (lineStarts.getOrElse(baseLine + 1) { textLength + 1 } - 1).coerceIn(hardStart, textLength)
+        val firstVis = layout.getLineForOffset(hardStart).coerceIn(0, layout.lineCount - 1)
+        val lastVis = layout.getLineForOffset(hardEnd).coerceIn(firstVis, layout.lineCount - 1)
+        val blockTop = layout.getLineTop(firstVis)
+        val blockBottom = layout.getLineBottom(lastVis)
+        val y = blockTop + subFrac * (blockBottom - blockTop)
+        return (topPaddingPx + y).roundToInt().coerceIn(0, maxValue)
+    }
+    val frac = if (maxLine > 0f) (sourceLine / maxLine).coerceIn(0f, 1f) else 0f
+    return (frac * maxValue).roundToInt().coerceIn(0, maxValue)
 }

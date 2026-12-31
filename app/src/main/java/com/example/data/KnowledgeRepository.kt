@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -30,6 +32,7 @@ class KnowledgeRepository(
     private val dao: DraftpadDao,
 ) {
     private val docsDir: File = File(context.filesDir, "documents").apply { mkdirs() }
+    private val writeMutex = Mutex()
     @Volatile
     private var tasksSyncedThisSession = false
     @Volatile
@@ -313,9 +316,20 @@ class KnowledgeRepository(
         collection: String = "Inbox",
         pinned: Boolean = false,
     ): NoteEntity = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            createNoteUnlocked(title, content, collection, pinned)
+        }
+    }
+
+    private suspend fun createNoteUnlocked(
+        title: String,
+        content: String = "",
+        collection: String = "Inbox",
+        pinned: Boolean = false,
+    ): NoteEntity {
         val uniqueTitle = ensureUniqueTitle(title.trim().ifEmpty { "Untitled Note" })
         val resolvedContent = if (content.isBlank()) "# $uniqueTitle\n\n" else content
-        createNoteInternal(uniqueTitle, resolvedContent, collection.ifBlank { "Inbox" }, pinned)
+        return createNoteInternal(uniqueTitle, resolvedContent, collection.ifBlank { "Inbox" }, pinned)
     }
 
     suspend fun createNoteFromTemplate(
@@ -328,11 +342,13 @@ class KnowledgeRepository(
             defaultCollection = defaultCollection,
             nowMs = nowMs,
         )
-        createNote(
-            title = rendered.title,
-            content = rendered.content,
-            collection = rendered.collection,
-        )
+        writeMutex.withLock {
+            createNoteUnlocked(
+                title = rendered.title,
+                content = rendered.content,
+                collection = rendered.collection,
+            )
+        }
     }
 
     suspend fun saveCustomTemplate(
@@ -471,29 +487,33 @@ class KnowledgeRepository(
     }
 
     suspend fun openOrCreateDailyNote(): NoteEntity = withContext(Dispatchers.IO) {
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val existing = dao.getNoteByTitleLower(today.lowercase())
-        if (existing != null) return@withContext existing
-        createNoteInternal(
-            title = today,
-            content = StarterWikiContent.dailyNoteContent(today),
-            collection = "Journal",
-            pinned = false,
-        )
+        writeMutex.withLock {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val existing = dao.getNoteByTitleLower(today.lowercase())
+            if (existing != null) return@withLock existing
+            createNoteInternal(
+                title = today,
+                content = StarterWikiContent.dailyNoteContent(today),
+                collection = "Journal",
+                pinned = false,
+            )
+        }
     }
 
     suspend fun openOrCreateByWikiTitle(title: String, defaultCollection: String): Pair<NoteEntity, Boolean> =
         withContext(Dispatchers.IO) {
-            val clean = title.trim()
-            val existing = dao.getNoteByTitleLower(clean.lowercase())
-            if (existing != null) return@withContext existing to false
-            val created = createNoteInternal(
-                title = clean,
-                content = "# $clean\n\nCreated from a wiki link.\n\n",
-                collection = defaultCollection.ifBlank { "Inbox" },
-                pinned = false,
-            )
-            created to true
+            writeMutex.withLock {
+                val clean = title.trim()
+                val existing = dao.getNoteByTitleLower(clean.lowercase())
+                if (existing != null) return@withLock existing to false
+                val created = createNoteInternal(
+                    title = clean,
+                    content = "# $clean\n\nCreated from a wiki link.\n\n",
+                    collection = defaultCollection.ifBlank { "Inbox" },
+                    pinned = false,
+                )
+                created to true
+            }
         }
 
     suspend fun readNoteContent(note: NoteEntity): DocumentReadResult = withContext(Dispatchers.IO) {
@@ -524,7 +544,8 @@ class KnowledgeRepository(
         newContent: String,
         updateLinksOnRename: Boolean = true,
     ): NoteEntity? = withContext(Dispatchers.IO) {
-        val current = dao.getNoteById(noteId) ?: return@withContext null
+        writeMutex.withLock {
+        val current = dao.getNoteById(noteId) ?: return@withLock null
         val sanitizedTitle = newTitle.trim().ifEmpty { current.title }
         val titleChanged = !sanitizedTitle.equals(current.title, ignoreCase = false)
 
@@ -567,6 +588,7 @@ class KnowledgeRepository(
         }
         notifyLocalChanged()
         updated
+        }
     }
 
     private suspend fun propagateRenameLinks(oldTitle: String, newTitle: String, excludeDocId: String) {
@@ -908,6 +930,7 @@ class KnowledgeRepository(
         updatedAt: Long,
         isConflictCopy: Boolean = false,
     ): NoteEntity = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
         val existing = dao.getNoteBySyncId(syncId)
         val cleanTitle = title.trim().ifEmpty { "Untitled Note" }
         val cleanCol = collection.trim().ifEmpty { "Inbox" }
@@ -969,6 +992,7 @@ class KnowledgeRepository(
             upsertFtsEntry(updated, content, parsed.tags)
             reResolveAllLinks()
             updated
+        }
         }
     }
 
@@ -1336,8 +1360,18 @@ class KnowledgeRepository(
     }
 
     private fun writeLocalFile(fileName: String, content: String) {
-        val file = File(docsDir, fileName)
-        file.writeText(content, Charsets.UTF_8)
+        val target = File(docsDir, fileName)
+        val tmp = File(docsDir, "$fileName.tmp")
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content, Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            tmp.delete()
+            target.writeText(content, Charsets.UTF_8)
+        }
     }
 
     private fun sanitizeFileName(raw: String): String =

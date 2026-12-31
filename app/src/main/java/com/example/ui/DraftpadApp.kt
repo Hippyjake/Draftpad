@@ -344,23 +344,17 @@ fun DraftpadApp(container: AppContainer) {
         // Restore open note after process recreation if ViewModel lost its state
         LaunchedEffect(currentScreen) {
             val s = currentScreen
-            if (s is AppScreen.Editor && editorState.note?.id != s.noteId && !editorState.isLoading) {
+            if (s is AppScreen.Editor && editorState.note?.id != s.noteId && !editorState.isLoading && !editorVm.isOpeningNote(s.noteId)) {
                 editorVm.openNote(s.noteId, pushToBackStack = false)
             }
         }
 
         val openNote: (String) -> Unit = { noteId ->
-            if (currentScreen is AppScreen.Editor) {
-                editorVm.flushSaveNow()
-            }
             editorVm.openNote(noteId, pushToBackStack = false)
             currentScreen = AppScreen.Editor(noteId)
         }
 
         val openNoteWithMatch: (String, String, Int) -> Unit = { noteId, matchQuery, lineIndex ->
-            if (currentScreen is AppScreen.Editor) {
-                editorVm.flushSaveNow()
-            }
             editorVm.openNote(
                 noteId = noteId,
                 pushToBackStack = false,
@@ -371,9 +365,6 @@ fun DraftpadApp(container: AppContainer) {
         }
 
         val openNoteAtLine: (String, Int?) -> Unit = { noteId, lineIndex ->
-            if (currentScreen is AppScreen.Editor) {
-                editorVm.flushSaveNow()
-            }
             editorVm.openNote(
                 noteId = noteId,
                 pushToBackStack = false,

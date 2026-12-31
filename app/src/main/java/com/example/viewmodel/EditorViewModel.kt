@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -135,10 +137,24 @@ class EditorViewModel(
     private var idByTitleLower: Map<String, String> = emptyMap()
 
     private var autoSaveJob: Job? = null
+    private var openNoteJob: Job? = null
     private var parseJob: Job? = null
     private var relationsJob: Job? = null
+    private val saveMutex = Mutex()
+    private var activeSessionId: Long = 0L
+    private var editRevision: Long = 0L
+    private var pendingNoteId: String? = null
+    private var isCreatingWikiNote: Boolean = false
     private var lastPushedUndoText: String = ""
     private var lastPushedUndoTime: Long = 0L
+
+    private data class SaveSnapshot(
+        val noteId: String,
+        val title: String,
+        val content: String,
+        val revision: Long,
+        val sessionId: Long,
+    )
 
     init {
         viewModelScope.launch {
@@ -161,6 +177,8 @@ class EditorViewModel(
         }
     }
 
+    fun isOpeningNote(noteId: String): Boolean = pendingNoteId == noteId
+
     fun openNote(
         noteId: String,
         pushToBackStack: Boolean = false,
@@ -169,30 +187,65 @@ class EditorViewModel(
         initialSearchQuery: String? = null,
         initialScrollLine: Int? = null,
     ) {
-        viewModelScope.launch {
-            val currentNote = _uiState.value.note
-            val currentId = currentNote?.id
-            if (currentId != null && currentId != noteId) {
-                flushSaveNow()
-                if (pushToBackStack) {
-                    wikiBackStack.addLast(WikiCrumb(currentId, _uiState.value.title.ifBlank { currentNote.title }))
+        // Cancel any pending auto-save or stale note load immediately
+        autoSaveJob?.cancel()
+        openNoteJob?.cancel()
+
+        val prevState = _uiState.value
+        val prevNote = prevState.note
+        val prevId = prevNote?.id
+        val pendingPrevSnapshot = if (
+            prevId != null &&
+            prevId != noteId &&
+            !prevState.isLoading &&
+            prevState.saveStatus == SaveStatus.UNSAVED
+        ) {
+            SaveSnapshot(
+                noteId = prevId,
+                title = prevState.title,
+                content = prevState.fieldValue.text,
+                revision = editRevision,
+                sessionId = activeSessionId,
+            )
+        } else null
+
+        if (prevId != null && prevId != noteId) {
+            if (pushToBackStack) {
+                wikiBackStack.addLast(WikiCrumb(prevId, prevState.title.ifBlank { prevNote.title }))
+            }
+        } else if (!pushToBackStack && hopDirection != WikiHopDirection.BACK) {
+            wikiBackStack.clear()
+        }
+
+        val resolvedDirection = hopDirection
+            ?: if (pushToBackStack) WikiHopDirection.FORWARD else WikiHopDirection.NONE
+
+        val sessionId = ++activeSessionId
+        pendingNoteId = noteId
+
+        // Mark loading synchronously so LaunchedEffect and input handlers never race on the old note
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                saveStatus = SaveStatus.SAVED,
+                wikiTrail = wikiBackStack.toList(),
+                lastHopDirection = resolvedDirection,
+            )
+        }
+
+        openNoteJob = viewModelScope.launch {
+            // Flush the previous note safely under saveMutex before reading the next note
+            if (pendingPrevSnapshot != null) {
+                saveMutex.withLock {
+                    saveSnapshotLocked(pendingPrevSnapshot)
                 }
-            } else if (!pushToBackStack && hopDirection != WikiHopDirection.BACK) {
-                wikiBackStack.clear()
             }
+            if (sessionId != activeSessionId) return@launch
 
-            val resolvedDirection = hopDirection
-                ?: if (pushToBackStack) WikiHopDirection.FORWARD else WikiHopDirection.NONE
-
-            _uiState.update {
-                it.copy(
-                    isLoading = true,
-                    wikiTrail = wikiBackStack.toList(),
-                    lastHopDirection = resolvedDirection,
-                )
-            }
             val note = repository.getNoteById(noteId)
+            if (sessionId != activeSessionId) return@launch
             if (note == null) {
+                pendingNoteId = null
                 _uiState.update { it.copy(isLoading = false, statusMessage = "Note not found.") }
                 return@launch
             }
@@ -200,9 +253,14 @@ class EditorViewModel(
 
             val read = repository.readNoteContent(note) as DocumentReadResult.Success
             val parsed = withContext(Dispatchers.Default) { MarkdownParser.parse(read.content) }
+            if (sessionId != activeSessionId) return@launch
+
             undoStack.clear()
             redoStack.clear()
             lastPushedUndoText = read.content
+            editRevision = 0L
+            pendingNoteId = null
+
             val jumpQuery = initialSearchQuery?.trim().orEmpty()
             val jumpMatches = if (jumpQuery.isNotEmpty()) findAllIndices(read.content, jumpQuery) else emptyList()
             val chosenMatchIdx = if (jumpMatches.isNotEmpty() && initialScrollLine != null) {
@@ -296,8 +354,9 @@ class EditorViewModel(
             _uiState.update { it.copy(isFocusMode = false) }
             return
         }
+        autoSaveJob?.cancel()
         viewModelScope.launch {
-            flushSaveNow()
+            flushSaveInternal()
             val prev = if (wikiBackStack.isNotEmpty()) wikiBackStack.removeLast() else null
             if (prev != null) {
                 openNote(prev.id, pushToBackStack = false, hopDirection = WikiHopDirection.BACK)
@@ -330,11 +389,14 @@ class EditorViewModel(
     }
 
     fun onTitleChanged(newTitle: String) {
+        if (_uiState.value.isLoading || _uiState.value.note == null) return
+        editRevision++
         _uiState.update { it.copy(title = newTitle, saveStatus = SaveStatus.UNSAVED) }
         scheduleAutoSave()
     }
 
     fun onContentChanged(rawNewValue: TextFieldValue, recordUndo: Boolean = true) {
+        if (_uiState.value.isLoading || _uiState.value.note == null) return
         val current = _uiState.value.fieldValue
         val newValue = if (recordUndo && rawNewValue.text != current.text) {
             val continued = MarkdownParser.handleSmartListContinuation(
@@ -352,6 +414,7 @@ class EditorViewModel(
         }
 
         val textChanged = newValue.text != current.text
+        if (textChanged) editRevision++
         if (recordUndo && textChanged) {
             val now = System.currentTimeMillis()
             if (now - lastPushedUndoTime > 650 || kotlin.math.abs(newValue.text.length - lastPushedUndoText.length) > 8) {
@@ -416,6 +479,7 @@ class EditorViewModel(
 
     fun insertSlashCommand(kind: SlashCommandKind) {
         val state = _uiState.value
+        if (state.isLoading || state.note == null) return
         val sc = state.slashCommand ?: return
         val text = state.fieldValue.text
         val cursor = state.fieldValue.selection.start.coerceIn(0, text.length)
@@ -438,7 +502,9 @@ class EditorViewModel(
     }
 
     fun insertTodayDate() {
-        val current = _uiState.value.fieldValue
+        val currentState = _uiState.value
+        if (currentState.isLoading || currentState.note == null) return
+        val current = currentState.fieldValue
         pushUndo(current)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val start = current.selection.min.coerceIn(0, current.text.length)
@@ -448,7 +514,9 @@ class EditorViewModel(
     }
 
     fun insertAttachmentMarkdown(fileName: String, caption: String = "Photo") {
-        val current = _uiState.value.fieldValue
+        val currentState = _uiState.value
+        if (currentState.isLoading || currentState.note == null) return
+        val current = currentState.fieldValue
         pushUndo(current)
         val text = current.text
         val pos = current.selection.max.coerceIn(0, text.length)
@@ -483,6 +551,7 @@ class EditorViewModel(
 
     fun insertWikiAutocomplete(targetTitle: String) {
         val state = _uiState.value
+        if (state.isLoading || state.note == null) return
         val ac = state.wikiAutocomplete ?: return
         val text = state.fieldValue.text
         val cursor = state.fieldValue.selection.start.coerceIn(0, text.length)
@@ -512,14 +581,20 @@ class EditorViewModel(
     }
 
     fun confirmCreateUnresolvedWikiNote() {
+        if (isCreatingWikiNote) return
         val target = _uiState.value.pendingUnresolvedWikiTitle ?: return
+        isCreatingWikiNote = true
         _uiState.update { it.copy(pendingUnresolvedWikiTitle = null) }
         viewModelScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            val (note, created) = repository.openOrCreateByWikiTitle(target, prefs.defaultCollection)
-            openNote(note.id, pushToBackStack = true, hopDirection = WikiHopDirection.FORWARD)
-            if (created) {
-                _uiState.update { it.copy(statusMessage = "Created wiki page \"${note.title}\"") }
+            try {
+                val prefs = preferencesRepository.preferences.first()
+                val (note, created) = repository.openOrCreateByWikiTitle(target, prefs.defaultCollection)
+                openNote(note.id, pushToBackStack = true, hopDirection = WikiHopDirection.FORWARD)
+                if (created) {
+                    _uiState.update { it.copy(statusMessage = "Created wiki page \"${note.title}\"") }
+                }
+            } finally {
+                isCreatingWikiNote = false
             }
         }
     }
@@ -546,7 +621,9 @@ class EditorViewModel(
     }
 
     fun toggleTaskCheckbox(sourceLine: Int) {
-        val current = _uiState.value.fieldValue
+        val state = _uiState.value
+        if (state.isLoading || state.note == null) return
+        val current = state.fieldValue
         val updated = MarkdownParser.toggleTaskAtLine(current.text, sourceLine)
         if (updated != current.text) {
             pushUndo(current)
@@ -557,7 +634,9 @@ class EditorViewModel(
     }
 
     fun applyFormatting(action: FormatAction, indentSpaces: Int = 2) {
-        val current = _uiState.value.fieldValue
+        val state = _uiState.value
+        if (state.isLoading || state.note == null) return
+        val current = state.fieldValue
         pushUndo(current)
         val (newText, newSelection) = applyMarkdownFormat(
             text = current.text,
@@ -569,16 +648,18 @@ class EditorViewModel(
     }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
-        redoStack.addLast(_uiState.value.fieldValue)
+        val state = _uiState.value
+        if (state.isLoading || state.note == null || undoStack.isEmpty()) return
+        redoStack.addLast(state.fieldValue)
         val previous = undoStack.removeLast()
         lastPushedUndoText = previous.text
         onContentChanged(previous, recordUndo = false)
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
-        undoStack.addLast(_uiState.value.fieldValue)
+        val state = _uiState.value
+        if (state.isLoading || state.note == null || redoStack.isEmpty()) return
+        undoStack.addLast(state.fieldValue)
         val next = redoStack.removeLast()
         lastPushedUndoText = next.text
         onContentChanged(next, recordUndo = false)
@@ -788,46 +869,75 @@ class EditorViewModel(
 
     fun flushSaveNow() {
         autoSaveJob?.cancel()
+        viewModelScope.launch {
+            flushSaveInternal()
+        }
+    }
+
+    private suspend fun flushSaveInternal(expectedNoteId: String? = null) {
         val state = _uiState.value
         val noteId = state.note?.id ?: return
-        viewModelScope.launch {
-            val prefs = preferencesRepository.preferences.first()
+        if (state.isLoading) return
+        if (expectedNoteId != null && noteId != expectedNoteId) return
+        val snapshot = SaveSnapshot(
+            noteId = noteId,
+            title = state.title,
+            content = state.fieldValue.text,
+            revision = editRevision,
+            sessionId = activeSessionId,
+        )
+        saveMutex.withLock {
+            saveSnapshotLocked(snapshot)
+        }
+    }
+
+    private suspend fun saveSnapshotLocked(snapshot: SaveSnapshot) {
+        val prefs = preferencesRepository.preferences.first()
+        val isCurrentSession = _uiState.value.note?.id == snapshot.noteId &&
+            activeSessionId == snapshot.sessionId &&
+            !_uiState.value.isLoading
+        if (isCurrentSession) {
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
-            val updated = repository.saveNoteContent(
-                noteId = noteId,
-                newTitle = state.title,
-                newContent = state.fieldValue.text,
-                updateLinksOnRename = prefs.autoUpdateLinksOnRename,
-            )
-            if (updated != null) {
-                _uiState.update {
-                    it.copy(
-                        note = updated,
-                        title = updated.title,
-                        saveStatus = SaveStatus.SAVED,
-                    )
-                }
-                observeNoteRelations(updated.id, updated.title)
+        }
+        val updated = repository.saveNoteContent(
+            noteId = snapshot.noteId,
+            newTitle = snapshot.title,
+            newContent = snapshot.content,
+            updateLinksOnRename = prefs.autoUpdateLinksOnRename,
+        )
+        if (updated != null && _uiState.value.note?.id == updated.id && activeSessionId == snapshot.sessionId) {
+            val noNewerEdits = editRevision == snapshot.revision
+            _uiState.update { current ->
+                current.copy(
+                    note = updated,
+                    title = if (noNewerEdits) updated.title else current.title,
+                    saveStatus = if (noNewerEdits) SaveStatus.SAVED else SaveStatus.UNSAVED,
+                )
             }
+            observeNoteRelations(updated.id, if (noNewerEdits) updated.title else _uiState.value.title)
         }
     }
 
     private fun scheduleParse(text: String) {
         parseJob?.cancel()
+        val sessionId = activeSessionId
         parseJob = viewModelScope.launch {
             delay(140)
             val parsed = withContext(Dispatchers.Default) { MarkdownParser.parse(text) }
-            _uiState.update { it.copy(parsed = parsed) }
+            if (sessionId == activeSessionId && !_uiState.value.isLoading) {
+                _uiState.update { it.copy(parsed = parsed) }
+            }
         }
     }
 
     private fun scheduleAutoSave() {
         autoSaveJob?.cancel()
+        val targetNoteId = _uiState.value.note?.id ?: return
         autoSaveJob = viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             if (!prefs.autoSave) return@launch
             delay(650)
-            flushSaveNow()
+            flushSaveInternal(expectedNoteId = targetNoteId)
         }
     }
 

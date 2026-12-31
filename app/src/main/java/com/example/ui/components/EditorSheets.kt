@@ -70,6 +70,7 @@ fun TemplatePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    var selectionSubmitted by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -120,6 +121,8 @@ fun TemplatePickerSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
+                            if (selectionSubmitted) return@clickable
+                            selectionSubmitted = true
                             onDismiss()
                             onDailyNote()
                         }
@@ -165,6 +168,8 @@ fun TemplatePickerSheet(
                         template = tpl,
                         highlightCustom = true,
                         onClick = {
+                            if (selectionSubmitted) return@TemplatePickerCard
+                            selectionSubmitted = true
                             onDismiss()
                             onSelectTemplate(tpl)
                         },
@@ -185,6 +190,8 @@ fun TemplatePickerSheet(
                     template = tpl,
                     highlightCustom = false,
                     onClick = {
+                        if (selectionSubmitted) return@TemplatePickerCard
+                        selectionSubmitted = true
                         onDismiss()
                         onSelectTemplate(tpl)
                     },
